@@ -226,8 +226,12 @@ test('empty, mismatched, oversized, old .doc and invalid encoding fail explicitl
   await assert.rejects(readDocument(file(Buffer.alloc(0), 'empty.pdf')), /为空/u)
   await assert.rejects(readDocument(file(originals.get('client-synthetic-corrupt-scan.pdf'), 'corrupt.pdf')), /图片未能完整解码|图像|JPEG|Jpeg/u)
   let accessed = false
-  await assert.rejects(readDocument({ name: 'large.pdf', size: DOCUMENT_MAX_BYTES + 1, arrayBuffer() { accessed = true; throw Error('must not read') } }), /10 MiB/u)
+  await assert.rejects(readDocument({ name: 'large.pdf', size: DOCUMENT_MAX_BYTES + 1, arrayBuffer() { accessed = true; throw Error('must not read') } }), /200 MiB/u)
   assert.equal(accessed, false)
+  // The exact 200 MiB boundary passes the size gate; the bounded stub proves it
+  // reaches the read without allocating a 200 MiB document here.
+  await assert.rejects(readDocument({ name: 'edge.pdf', size: DOCUMENT_MAX_BYTES, arrayBuffer() { accessed = true; throw new Error('bounded boundary fixture') } }), /bounded boundary fixture/u)
+  assert.equal(accessed, true)
   await assert.rejects(readDocument(file(Buffer.from('not a pdf'), 'bad.pdf')), /有效的 PDF/u)
   await assert.rejects(readDocument(file(Buffer.from('bad'), 'old.doc')), /另存为/u)
   await assert.rejects(readDocument(file(Buffer.from([0xff, 0xff, 0x0a]), 'invalid.csv')), /编码无法识别/u)
@@ -235,6 +239,42 @@ test('empty, mismatched, oversized, old .doc and invalid encoding fail explicitl
   assert.throws(() => inspectOfficeArchive(wrong, 'docx'), /扩展名不一致/u)
   const bomb = zipSync({ 'word/document.xml': new Uint8Array(25 * 1024 * 1024) })
   assert.throws(() => inspectOfficeArchive(bomb, 'docx'), /展开后过大/u)
+})
+
+test('document data URLs are encoded asynchronously and keep the original bytes identical', async () => {
+  const bytes = Buffer.from('名称,值\n合成,2\n'), canonical = `data:${DOCUMENT_MIME.csv};base64,${bytes.toString('base64')}`
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'FileReader')
+  try {
+    // When FileReader exists (the document worker and modern browsers), it must
+    // own the encoding instead of a synchronous giant binary string.
+    let calls = 0
+    class AsyncFileReader {
+      result = null; onload = null; onerror = null; onabort = null
+      readAsDataURL(blob) {
+        calls++
+        void blob.arrayBuffer().then(buffer => { this.result = `data:${blob.type};base64,${Buffer.from(buffer).toString('base64')}`; this.onload?.() }, () => this.onerror?.())
+      }
+    }
+    Object.defineProperty(globalThis, 'FileReader', { configurable: true, writable: true, value: AsyncFileReader })
+    const parsed = await readDocument(file(bytes, 'async.csv'))
+    assert.equal(calls, 1)
+    assert.equal(parsed.data, canonical)
+    assert.equal(parsed.size, bytes.length)
+    // Offline non-DOM hosts fall back to 3-byte-aligned Base64 chunks that join
+    // to the same canonical string, never one multi-hundred-MiB binary string.
+    Object.defineProperty(globalThis, 'FileReader', { configurable: true, writable: true, value: undefined })
+    const fallback = await readDocument(file(bytes, 'fallback.csv'))
+    assert.equal(fallback.data, canonical)
+  } finally {
+    if (descriptor) Object.defineProperty(globalThis, 'FileReader', descriptor)
+    else delete globalThis.FileReader
+  }
+  // Retry/pending projection accepts an exact 200 MiB declared size and rejects +1.
+  const record = { kind: 'document', name: 'edge.pdf', mime: DOCUMENT_MIME.pdf, size: DOCUMENT_MAX_BYTES,
+    data: `data:${DOCUMENT_MIME.pdf};base64,JVBERi0=`,
+    document: { format: 'pdf', sections: [{ label: '第1页', text: '合成正文' }], warnings: [] } }
+  assert.equal(projectDocumentAttachment(record).size, DOCUMENT_MAX_BYTES)
+  assert.throws(() => projectDocumentAttachment({ ...record, size: DOCUMENT_MAX_BYTES + 1 }), /200 MiB/u)
 })
 
 test('PDF rejects >40MP image declarations before canvas allocation, including pages with valid text', async () => {

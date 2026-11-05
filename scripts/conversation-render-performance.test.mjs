@@ -420,26 +420,32 @@ test('receipt visibility observation follows reanchoring even when the operation
   assert.deepEqual(calls.findLast(call => call[0] === 'read'), ['read', ['op:moving']])
 })
 
-test('thinking controls mount before provider text and copy feedback replaces the same button label', async t => {
+test('thinking keeps its title row while copy waits for completion', async t => {
   const stream = { requestId: 'waiting', conversationId: 'main', round: -1, phase: 'thinking', content: '', reasoningContent: '' }
   const view = await mount(chatFor(state([message('waiting', 'user', 1)]), { sending: true, busy: true, stream })); t.after(view.unmount)
   const reasoning = byClass(view.container, 'xixi-reasoning')[0]
-  const copy = button(reasoning, '复制本次全部思考')
   assert.ok(reasoning)
-  assert.equal(byClass(reasoning, 'xixi-reasoning-toggle')[0].textContent, '思考中')
-  assert.notEqual(copy.getAttribute('disabled'), null)
+  assert.equal(byClass(reasoning, 'xixi-reasoning-toggle')[0].textContent, '思考过程')
   assert.equal(byClass(view.container, 'xixi-stream-status')[0].textContent, '正在思考')
+  assert.equal(button(reasoning, '复制完整思考'), undefined, 'copy is not offered while thinking streams')
   await click(byClass(reasoning, 'xixi-reasoning-toggle')[0])
   assert.match(reasoning.textContent, /正在等待模型返回思考内容/u)
+  assert.equal(button(reasoning, '复制完整思考'), undefined)
   const thought = '【进度】核对当前安排\n完整思考内容'
-  await view.update({ chat: { ...view.props.chat, stream: { ...stream, round: 1, reasoningContent: thought, reasoningRounds: [{ id: 'live:1', round: 1, content: thought }] } } })
+  const withThought = { ...stream, round: 1, reasoningContent: thought, reasoningRounds: [{ id: 'live:1', round: 1, content: thought }] }
+  await view.update({ chat: { ...view.props.chat, stream: withThought } })
   assert.equal(byClass(view.container, 'xixi-reasoning')[0], reasoning, 'first token does not insert a new reasoning row')
-  assert.equal(button(reasoning, '复制本次全部思考'), copy)
+  assert.equal(button(reasoning, '复制完整思考'), undefined)
+  assert.match(reasoning.textContent, /完整思考内容/u, 'received reasoning is visible before the final answer')
+  assert.doesNotMatch(reasoning.textContent, /正在等待模型返回思考内容/u)
+  await view.update({ chat: { ...view.props.chat, stream: { ...withThought, phase: 'replying', content: '好' } } })
+  const copy = button(reasoning, '复制完整思考')
+  assert.ok(copy, 'copy appears once thinking completes')
   assert.equal(copy.getAttribute('disabled'), null)
   await click(copy)
   assert.deepEqual(calls.findLast(call => call[0] === 'copy'), ['copy', thought])
   assert.equal(copy.textContent, '已复制')
-  assert.equal(copy.getAttribute('data-label'), '复制本次全部思考')
+  assert.equal(copy.getAttribute('data-label'), '复制完整思考')
   assert.equal(byClass(reasoning, 'xixi-reasoning-copy')[0].childNodes.length, 1, 'success adds no second row')
 })
 
@@ -456,6 +462,7 @@ test('thinking title replaces only the waiting status while full reasoning expan
   assert.equal(byClass(view.container, 'xixi-reasoning-toggle').length, 1)
   assert.equal(byClass(view.container, 'xixi-stream-status')[0].textContent, '核对时间冲突')
   assert.equal(byClass(view.container, 'xixi-reasoning')[0].getAttribute('data-expanded'), 'false')
+  assert.equal(button(view.container, '复制完整思考'), undefined, 'copy stays hidden while thinking streams')
   assert.doesNotMatch(view.container.textContent, /模型曾|模型正在/u)
   await click(byClass(view.container, 'xixi-reasoning-toggle')[0])
   assert.equal(byClass(view.container, 'xixi-reasoning')[0].getAttribute('data-expanded'), 'true')
@@ -464,6 +471,7 @@ test('thinking title replaces only the waiting status while full reasoning expan
   assert.equal(byClass(view.container, 'xixi-stream-status')[0].textContent, '正在回复')
   assert.equal(byAttr(view.container, 'data-thinking-headline', 'true').length, 0)
   assert.equal(byClass(view.container, 'xixi-reasoning')[0].getAttribute('data-expanded'), 'true')
+  assert.ok(button(view.container, '复制完整思考'), 'copy appears in the reply phase after thinking completes')
   const finished = state([user, message('thinking', 'assistant', 3, { content: '完整回复' })], [operation('thinking')])
   await view.update({ chat: { ...view.props.chat, conversation: finished, sending: false, busy: false, stream: null } })
   const saved = byClass(view.container, 'xixi-reasoning')[0]
@@ -480,7 +488,9 @@ test('thinking title replaces only the waiting status while full reasoning expan
   const failed = state([{ ...user, delivery: 'failed' }], finished.operations)
   await view.update({ chat: { ...view.props.chat, conversation: failed, sending: false, busy: false, stream: null, interruptedReasoning: { thinking: retry } } })
   const interrupted = byClass(view.container, 'xixi-reasoning')[0]
-  assert.equal(interrupted.getAttribute('data-expanded'), 'true'); assert.match(interrupted.textContent, /回复中断/u)
+  assert.equal(interrupted.getAttribute('data-expanded'), 'true')
+  assert.equal(byClass(interrupted, 'xixi-reasoning-toggle')[0].textContent, '思考过程')
+  assert.ok(button(view.container, '复制完整思考'), 'interrupted thinking keeps copy available')
   assert.ok(interrupted.textContent.includes(thought))
   const withdrawn = state([{ ...user, retractedAt: at }], finished.operations)
   await view.update({ chat: { ...view.props.chat, conversation: withdrawn } })
@@ -567,12 +577,15 @@ test('assistant pipe tables render transparent semantic rows; code examples rema
 test('context ring renders actual proportion, clamps full state, and never reuses another model measurement', async t => {
   const container=document.createElement('div');document.body.appendChild(container)
   const root=createRoot(container);t.after(async()=>{await act(async()=>root.unmount());document.body.removeChild(container)})
-  const usage={modelKey:'a'.repeat(64),model:'deepseek-flash',capacity:1000000,inputTokens:240000,outputTokens:10000,usedTokens:250000,source:'provider',updatedAt:at}
+  const usage={modelKey:'a'.repeat(64),model:'deepseek-flash',capacity:1000000,inputTokens:240000,outputTokens:10000,usedTokens:250000,
+    requestInputTokens:240000,requestOutputTokens:10000,requestUsedTokens:250000,
+    sessionInputTokens:980000,sessionOutputTokens:20000,sessionUsedTokens:1000000,source:'provider',updatedAt:at}
   const status={configured:true,model:'deepseek-flash',contextModelKey:usage.modelKey,contextCapacity:1000000}
   const render=async(data=usage,chosen=status)=>act(async()=>root.render(h(ContextMeter,{chat:chatFor(state([],[],{contextUsage:data}),{status:chosen})})))
   await render()
   assert.equal(byClass(container,'xixi-context-used')[0].getAttribute('stroke-dasharray'),'25 100')
   assert.match(byClass(container,'xixi-context-control')[0].getAttribute('aria-label'),/250,000 tokens \/ 1M/)
+  assert.match(byClass(container,'xixi-context-control')[0].getAttribute('aria-label'),/当前模型会话累计 1,000,000 tokens/)
   await render({...usage,inputTokens:1000000,usedTokens:1010000})
   assert.equal(byClass(container,'xixi-context-used')[0].getAttribute('stroke-dasharray'),'100 100')
   await render(usage,{...status,contextModelKey:'b'.repeat(64),model:'deepseek-v4-pro'})

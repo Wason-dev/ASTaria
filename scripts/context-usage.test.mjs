@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { measureContext, contextModel, contextMeterKey } from '../server/contextUsage.mjs'
+import { measureContext, contextModel, contextMeterKey, updateContextMeter } from '../server/contextUsage.mjs'
 import { isContextUsage } from '../src/xixi/contextUsage.ts'
 import { createCompletion } from '../server/provider.mjs'
 const settings={provider:'deepseek',cloudModel:'deepseek-flash',reasoningEffort:'high',streamResponses:true}
@@ -26,6 +26,29 @@ test('custom endpoints and models have distinct identities, without guessing the
  assert.equal(contextModel(one).capacity,null)
  assert.equal(contextModel({provider:'local',local:{baseUrl:'http://127.0.0.1:11434/v1',model:'model-a'}}).capacity,null)
  assert(contextMeterKey('x'.repeat(160)).length<160)
+})
+test('completed provider calls accumulate by request and conversation without changing current window occupancy',()=>{
+ const first=measureContext(payload,settings,{usage:{prompt_tokens:1000,completion_tokens:100}})
+ let meter=updateContextMeter(null,first,{requestId:'turn-1',invocationId:'call-1',completed:true})
+ const progress=measureContext(payload,settings,{usage:{prompt_tokens:1800,completion_tokens:0}})
+ meter=updateContextMeter(meter,progress,{requestId:'turn-1',invocationId:'call-2',completed:false})
+ assert.equal(meter.usage.usedTokens,1800,'the circle remains the latest request occupancy')
+ assert.equal(meter.usage.requestUsedTokens,1100,'in-progress calls do not count until complete')
+ assert.equal(meter.usage.sessionUsedTokens,1100)
+ const second=measureContext(payload,settings,{usage:{prompt_tokens:1800,completion_tokens:240}})
+ meter=updateContextMeter(meter,second,{requestId:'turn-1',invocationId:'call-2',completed:true})
+ assert.equal(meter.usage.requestUsedTokens,3140)
+ assert.equal(meter.usage.sessionUsedTokens,3140)
+ meter=updateContextMeter(meter,second,{requestId:'turn-1',invocationId:'call-2',completed:true})
+ assert.equal(meter.usage.sessionUsedTokens,3140,'duplicate completion events are ignored')
+ const nextTurn=updateContextMeter(meter,first,{requestId:'turn-2',invocationId:'call-3',completed:true})
+ assert.equal(nextTurn.usage.requestUsedTokens,1100)
+ assert.equal(nextTurn.usage.sessionUsedTokens,4240)
+ assert(isContextUsage(nextTurn.usage))
+ const otherModel=updateContextMeter(nextTurn,{...first,modelKey:'f'.repeat(64)},{requestId:'turn-3',invocationId:'call-4',completed:true})
+ assert.equal(otherModel.usage.sessionUsedTokens,1100,'switching models starts a separate meter')
+ const upgraded=updateContextMeter({requestId:'legacy-turn',usage:first},{...first,inputTokens:2500,outputTokens:120},{requestId:'new-turn',invocationId:'call-5',completed:true})
+ assert.equal(upgraded.usage.sessionUsedTokens,3720,'the last legacy sample seeds totals when older per-turn history is unavailable')
 })
 test('real provider emits estimated then actual usage, and status summary calls do not touch the ring',async()=>{
  const reports=[],requests=[]

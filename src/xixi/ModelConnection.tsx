@@ -247,6 +247,9 @@ export function ModelConnection({ status, busy, onAction }: Props) {
           throw reason
         }
       }, '')}>{pending === 'models' ? '读取中…' : '读取模型'}</button></div>
+      {models.length > 0 && <label className="xixi-local-model-choice" htmlFor="xixi-local-model-choice">从已读取的模型中选择<AdaptiveSelect id="xixi-local-model-choice" aria-label="从已读取的模型中选择" value={models.some(model => model.id === draft.local.model) ? draft.local.model : ''} disabled={disabled} onChange={event => changeLocal({ model: event.target.value })}>
+        <option value="">请选择模型</option>{models.map(model => <option key={model.id} value={model.id}>{model.label}</option>)}
+      </AdaptiveSelect></label>}
       <datalist id="xixi-local-models">{models.map(model => <option key={model.id} value={model.id}>{model.label}</option>)}</datalist>
       {recommendedModelPending && <small className="xixi-model-list-note">已预选本机推荐的 Qwen3；请读取已安装模型，或在下方安装后使用。</small>}
       {modelsNote && <small className="xixi-model-list-note" role="status">{modelsNote}</small>}
@@ -302,7 +305,7 @@ export function ModelConnection({ status, busy, onAction }: Props) {
         }} /><span>K</span></div>
       </div>}
       {contextBudgetError && <small id="xixi-context-budget-error" className="xixi-model-budget-error" role="alert">{contextBudgetError}</small>}
-      <small id="xixi-context-budget-note" className="xixi-model-reasoning-note">{draft.contextBudget.mode === 'off' ? '不做应用内压缩或长度拦截；模型接口仍有实际上限。' : `按估算 token 控制上下文，${draft.contextBudget.mode === 'auto' ? `约 ${automaticContextBudget(draft).soft / 1000}K 起整理历史，预留后续工具和回复空间；` : ''}1K = 1000，并非模型官方精确额度。`} 与连接设置一并保存，下一条消息生效。</small>
+      <small id="xixi-context-budget-note" className="xixi-model-reasoning-note">{draft.contextBudget.mode === 'off' ? '不做应用内压缩或长度拦截；模型接口仍有实际上限。' : `按估算 token 控制上下文，${draft.contextBudget.mode === 'auto' ? `约 ${automaticContextBudget(draft).soft / 1000}K 起整理历史，预留后续工具和回复空间；` : ''}1K = 1000，并非模型官方精确额度。`}{local ? ' 这只控制 ASTaria 整理历史，不改变模型服务的窗口；Ollama 用 OLLAMA_CONTEXT_LENGTH 调整并重启服务，LM Studio 在加载模型时设置 Context Length 后重载。' : ''} 与连接设置一并保存，下一条消息生效。</small>
     </div>
     <div className="xixi-model-stream"><div><span>流式输出</span><button className="xixi-toggle" type="button" role="switch" aria-label="流式输出" aria-checked={draft.streamResponses} disabled={disabled} onClick={() => change({ ...draft, streamResponses: !draft.streamResponses })}><span /></button></div><small>逐步显示模型返回的思考和回复 · {draft.streamResponses !== fromStatus(status).streamResponses ? '尚未保存' : '已保存'}，下一条消息生效</small></div>
     <div className="xixi-settings-actions xixi-model-actions">

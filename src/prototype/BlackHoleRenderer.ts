@@ -221,6 +221,7 @@ export class BlackHoleRenderer {
   private visibilityPaused = pageIsHidden()
   private contextLost = false
   private disposed = false
+  private resizeTimer: ReturnType<typeof setTimeout> | null = null
   private raf = 0
   private statsTimer: ReturnType<typeof setInterval> | null = null
   private previousFrame: number | null = null
@@ -246,6 +247,8 @@ export class BlackHoleRenderer {
   private readonly responseWeights = new THREE.Vector3(1, 0, 0)
   private cssWidth = 0
   private cssHeight = 0
+  private bufferCssWidth = 0
+  private bufferCssHeight = 0
   private activeDpr = 0
   private starTextureDirty = true
 
@@ -499,6 +502,11 @@ export class BlackHoleRenderer {
 
   /** Position is normalized viewport UV, with the origin at the bottom left. */
   setPointer(x: number, y: number, active = true) {
+    if (this.host.ownerDocument.documentElement.dataset.mobile) {
+      this.pointerActive = false
+      this.pointerStrength = 0
+      return
+    }
     this.pointerTarget.set(THREE.MathUtils.clamp(x, 0, 1), THREE.MathUtils.clamp(y, 0, 1))
     if (!this.pointerActive && this.pointerStrength === 0) this.pointer.copy(this.pointerTarget)
     this.pointerActive = active
@@ -615,6 +623,7 @@ export class BlackHoleRenderer {
   dispose() {
     if (this.disposed) return
     this.disposed = true
+    this.cancelScheduledResize()
     this.cancelFrame()
     this.stopStatsTimer()
     this.resizeObserver.disconnect()
@@ -970,15 +979,18 @@ export class BlackHoleRenderer {
   }
 
   private resize() {
+    this.cancelScheduledResize()
     if (this.disposed || this.contextLost) return
     const width = Math.max(1, Math.round(this.host.clientWidth))
     const height = Math.max(1, Math.round(this.host.clientHeight))
+    this.cssWidth = width
+    this.cssHeight = height
     const tier = TIERS[this.quality]
     const ratio = Math.min(window.devicePixelRatio || 1, tier.maxDpr, Math.sqrt(tier.pixels / (width * height)))
     this.resizeStarTexture()
-    if (width === this.cssWidth && height === this.cssHeight && Math.abs(ratio - this.activeDpr) < 0.001) return
-    this.cssWidth = width
-    this.cssHeight = height
+    if (width === this.bufferCssWidth && height === this.bufferCssHeight && Math.abs(ratio - this.activeDpr) < 0.001) return
+    this.bufferCssWidth = width
+    this.bufferCssHeight = height
     this.activeDpr = ratio
     // setPixelRatio also calls setSize internally. Window resizing should
     // allocate the final drawing buffer once, not first at the old CSS size.
@@ -989,6 +1001,28 @@ export class BlackHoleRenderer {
     this.adaptiveQuality.resetWindow()
     this.samples.length = 0
     this.requestFrame()
+  }
+
+  private deferResize() {
+    if (this.disposed || this.contextLost) return
+    // Keep layout geometry current while the old completed frame is stretched
+    // by CSS. Reallocating the opaque WebGL canvas and its render targets for
+    // every native pixel step exposes their cleared black backing before the
+    // following GPU frame can replace it.
+    this.cssWidth = Math.max(1, Math.round(this.host.clientWidth))
+    this.cssHeight = Math.max(1, Math.round(this.host.clientHeight))
+    if (!navigator.userAgent.includes('Electron/')) { this.resize(); return }
+    this.cancelScheduledResize()
+    this.resizeTimer = setTimeout(() => {
+      this.resizeTimer = null
+      this.resize()
+    }, 300)
+  }
+
+  private cancelScheduledResize() {
+    if (!this.resizeTimer) return
+    clearTimeout(this.resizeTimer)
+    this.resizeTimer = null
   }
 
   private resizeStarTexture() {
@@ -1068,7 +1102,7 @@ export class BlackHoleRenderer {
   }
 
   private handleResize = () => {
-    this.resize()
+    this.deferResize()
   }
 
   private handleVisibility = () => {
@@ -1115,6 +1149,7 @@ export class BlackHoleRenderer {
   }
 
   private handlePointer = (event: PointerEvent) => {
+    if (this.host.ownerDocument.documentElement.dataset.mobile || event.pointerType !== 'mouse') return
     const rect = this.host.getBoundingClientRect()
     this.setPointer(
       (event.clientX - rect.left) / Math.max(rect.width, 1),
@@ -1131,6 +1166,7 @@ export class BlackHoleRenderer {
   private handleContextLost = (event: Event) => {
     event.preventDefault()
     this.contextLost = true
+    this.cancelScheduledResize()
     this.cancelFrame()
     this.resetMeasurements()
     this.stopStatsTimer()

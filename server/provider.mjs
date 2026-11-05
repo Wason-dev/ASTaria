@@ -1,7 +1,7 @@
 import { randomUUID, joinBytes } from './portable.mjs'
 import { localEndpoint, DEFAULT_REASONING_EFFORT, REASONING_EFFORTS } from './modelSettingsCore.mjs'
 import { choice, knownKeys } from './validation.mjs'
-import { readCompletionStream } from './completionStream.mjs'
+import { normalizeReasoningMessage, readCompletionStream } from './completionStream.mjs'
 import { abortSignalTimeout, abortSignalAny } from './abortSignal.mjs'
 import { compatibleEndpoint, CLOUD_PRESETS } from '../src/xixi/cloudProviders.ts'
 import { measureContext } from './contextUsage.mjs'
@@ -74,18 +74,23 @@ export function createCompletion(keychain, fetcher = fetch, getModel = () => MOD
       const { reasoning_content: _reasoning, ...rest } = message
       return rest
     })
+    // Ollama exposes Qwen's thinking switch as `think`; the OpenAI-compatible
+    // endpoint otherwise returns the reasoning markup only when the model
+    // chooses to emit it.
+    if (local && settings.local.engine === 'ollama') body.think = true
     // A mandatory planner read belongs to the conversation. Auxiliary calls
     // (for example a thinking subtitle) must not replace its context meter.
     const trackContext = Boolean(onContextUsage && (!purpose || purpose === 'planner-required-read' || purpose === 'receipt-explanation'))
+    const invocationId = randomUUID()
     const initialUsage = trackContext ? measureContext(body, { ...settings, cloudModel: model }) : null
-    const reportContext = result => {
+    const reportContext = (result, completed = false) => {
       if (!trackContext || signal?.aborted) return
       try {
         // Avoid rescanning the potentially long input on every output update.
         if (result && !result.usage && initialUsage) {
           const outputTokens = contextUnits(result.choices[0].message)
-          onContextUsage({ ...initialUsage, outputTokens, usedTokens: initialUsage.inputTokens + outputTokens, updatedAt: new Date().toISOString() })
-        } else onContextUsage(result ? measureContext(body, { ...settings, cloudModel: model }, result) : initialUsage)
+          onContextUsage({ ...initialUsage, outputTokens, usedTokens: initialUsage.inputTokens + outputTokens, updatedAt: new Date().toISOString() }, { invocationId, completed })
+        } else onContextUsage(result ? measureContext(body, { ...settings, cloudModel: model }, result) : initialUsage, { invocationId, completed })
       } catch { /* Display telemetry cannot fail a reply. */ }
     }
     reportContext()
@@ -117,14 +122,15 @@ export function createCompletion(keychain, fetcher = fetch, getModel = () => MOD
         : local ? '本地模型未接受请求，请检查模型名称、上下文容量和工具调用支持' : response.status === 401 ? 'API Key 未通过验证，请在设置中重新录入' : response.status === 429 ? `${label}暂时限流或额度不足，请稍后重试` : `${label}暂时无法回复，请稍后重试`)
     }
     // Bound upstream data, never reflecting provider response bodies into errors.
-    const maxBytes = thinkingEnabled ? 4 * 1024 * 1024 : 512 * 1024
+    const maxBytes = thinkingEnabled || local ? 4 * 1024 * 1024 : 512 * 1024
     let result
     if (streaming && response.headers.get('content-type')?.includes('text/event-stream')) {
       try { result = await readCompletionStream(response, { maxBytes, onDelta, onProgress: initialUsage ? reportContext : undefined }) }
       catch { throw new ProviderError(`${label}的流式回复中断，未执行其中不完整的工具调用；已保存进度保留，可以重试`) }
     } else result = await readJSON(response, label, maxBytes)
     if (!result?.choices?.[0]?.message) throw new ProviderError(`${label}暂未返回完整回复，请重试`)
-    reportContext(result)
+    result.choices[0].message = normalizeReasoningMessage(result.choices[0].message)
+    reportContext(result, true)
     const finishReason = result.choices[0].finish_reason
     const interruptedReasons = {
       length: '本轮输出达到模型的长度上限，回复未完成',

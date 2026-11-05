@@ -92,7 +92,7 @@ const fixture = (options = {}) => {
   return { session, adapter, store }
 }
 
-test('a real 10 MiB PNG stays byte-identical in the durable store while the session index keeps no image or body', async () => {
+test('a real 20 MiB PNG stays byte-identical in the durable store while the session index keeps no image or body', async () => {
   const bytes = paddedPng(CHAT_IMAGE_MAX_BYTES)
   assert.equal(bytes.length, CHAT_IMAGE_MAX_BYTES)
   assert.deepEqual(inspectChatImage(bytes), { mime: 'image/png', width: 2, height: 3 })

@@ -2,6 +2,7 @@ import { randomUUID as portableRandomUUID, jsonEqual } from './portable.mjs'
 import { createPlannerStore, defaultPlanner } from './planner.mjs'
 import { validatePreferences } from './preferences.mjs'
 import { normalizeChatAttachments, summarizeChatAttachments, chatAttachmentsMatch } from './chatAttachments.mjs'
+import { yieldableFreeTime } from './freeTimePriority.mjs'
 import { isSourceMetadataList } from '../src/xixi/sourceMetadata.ts'
 import {
   ValidationError, object, knownKeys, text, identifier, choice, number, day, dateTime, clockTime,
@@ -924,14 +925,35 @@ export function createDatabaseCore(db, {
     return transaction(() => {
       assertTurnWritable(requestId)
       const parentOperationId = input.parentOperationId === undefined ? undefined : identifier(input.parentOperationId, '来源操作标识')
+      const previous = get('operations', id)
       if (parentOperationId) {
         const parent = get('operations', parentOperationId)
+        const created = new Set((parent?.changes ?? []).filter(change => change.table === 'tasks' && change.before === null && change.after).map(change => change.id))
+        const newPlan = action => action.type === 'save-block' && created.has(action.block.taskId)
+        const plannerState = previous?.plannerBefore ?? planner.getPlanner()
+        const companion = readState('companion-v1') ?? {}
+        const policy = { tasks: listTasks(), now: new Date(), completed: new Set((companion.freeTimeHistory ?? []).map(row => row.sessionId)),
+          goals: (companion.freeTimeGoals ?? []).filter(goal => {
+            if (goal.source?.kind !== 'conversation') return true
+            const message = getMessage(goal.source.messageId)
+            return message && !message.retractedAt && !message.excludeFromContext
+          }) }
+        const yieldedPlan = action => {
+          if (!scenario || !['save-block', 'delete-block'].includes(action.type)) return false
+          const before = plannerState.blocks.find(block => block.id === (action.block?.id ?? action.id))
+          if (!before || !yieldableFreeTime(before, policy)) return false
+          if (action.type === 'delete-block') return true
+          const after = action.block
+          const minutes = value => Number(value.slice(0, 2)) * 60 + Number(value.slice(3))
+          return after.taskId === before.taskId && after.locked === false
+            && minutes(after.end) - minutes(after.start) === minutes(before.end) - minutes(before.start)
+            && `${after.date}T${after.start}` >= `${before.date}T${before.start}`
+        }
         if (!parent || parent.requestId !== requestId || parent.kind === 'planner' || parent.undoneAt ||
-          !requestedActions.every(action => action.type === 'save-block' && parent.changes.some(change => change.table === 'tasks' && change.before === null && change.after && change.id === action.block.taskId))) {
+          !requestedActions.some(newPlan) || !requestedActions.every(action => newPlan(action) || yieldedPlan(action))) {
           fail('自动安排需要关联本轮新建的事项', 409)
         }
       }
-      const previous = get('operations', id)
       if (previous) {
         if (previous.kind !== 'planner' || previous.parentOperationId !== parentOperationId || !same(
           { requestId: previous.requestId, summary: previous.summary, actions: previous.requestedActions, expectedRevision: previous.plannerBefore.revision },

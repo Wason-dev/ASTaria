@@ -257,7 +257,12 @@ export function createFreeTime({ db, now = () => new Date() }) {
       return { ...result, ensured: true, date }
     })
   }
-  return { schedule, resume, ensureDaily, completeSession, reopenSession, plannerState, state: (input = {}) => {
+  return { schedule, resume, ensureDaily, completeSession, reopenSession, plannerState,
+    priorityContext: () => {
+      const value = stateOf(db)
+      return { goals: value.freeTimeGoals.filter(goal => goalValid(db, goal)),
+        completed: new Set(value.freeTimeHistory.map(record => record.sessionId)) }
+    }, state: (input = {}) => {
     knownKeys(input, ['date', 'days'], '读取余时')
     const date = day(input.date ?? localDay(new Date(now()))), days = input.days ?? 7
     if (!Number.isInteger(days) || days < 1 || days > 31) fail('余时查看天数应在1–31之间')

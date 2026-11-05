@@ -21,6 +21,7 @@
 .xixi-model-address-note,.xixi-model-list-note{display:block;margin-top:3px;line-height:1.6;overflow-wrap:anywhere}
 :is(.p0,.app-shell) .xixi-settings .xixi-model-address-note[data-invalid=true]{color:#e1ab93}
 .xixi-model-input-action{display:flex;align-items:center;gap:8px;min-width:0}.xixi-model-input-action input{flex:1;min-width:0}.xixi-model-input-action button{flex:none;white-space:nowrap}
+.xixi-local-model-choice{display:block;margin-top:9px!important}.xixi-local-model-choice>.adaptive-select{display:flex;width:100%;margin-top:5px}
 .xixi-model-cloud-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:1px 0 9px;border-bottom:1px solid var(--settings-line)}
 .xixi-model-thinking-row{padding-top:8px}.xixi-model-reasoning-note{display:block;margin-top:4px;color:var(--settings-muted);font-size:10px;line-height:1.5}
 .xixi-model-context-budget{margin-top:10px;padding-top:8px;border-top:1px solid var(--settings-line)}.xixi-model-context-budget .xixi-model-cloud-row{border-bottom:0;padding-bottom:3px}

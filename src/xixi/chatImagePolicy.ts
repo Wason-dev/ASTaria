@@ -1,6 +1,6 @@
 // Shared by the browser and local service. Header inspection never decodes pixels.
 export const CHAT_IMAGE_ACCEPT = 'image/png,image/jpeg,image/webp'
-export const CHAT_IMAGE_MAX_BYTES = 10 * 1024 * 1024
+export const CHAT_IMAGE_MAX_BYTES = 20 * 1024 * 1024
 export const CHAT_IMAGE_MAX_EDGE = 8192
 export const CHAT_IMAGE_MAX_PIXELS = 16_777_216
 export const CHAT_IMAGE_MAX_BASE64_LENGTH = Math.ceil(CHAT_IMAGE_MAX_BYTES / 3) * 4
@@ -29,7 +29,7 @@ function checkPngCrc(bytes: Uint8Array, start: number, end: number): void {
 
 export function assertChatImageSize(size: number): void {
   if (!Number.isSafeInteger(size) || size < 1) throw new Error('图片不能为空，请重新选择')
-  if (size > CHAT_IMAGE_MAX_BYTES) throw new Error('图片大小不能超过 10 MiB')
+  if (size > CHAT_IMAGE_MAX_BYTES) throw new Error(`图片大小不能超过 ${CHAT_IMAGE_MAX_BYTES / 1024 / 1024} MiB`)
 }
 
 export function assertChatImageDimensions({ width, height }: ChatImageDimensions): void {

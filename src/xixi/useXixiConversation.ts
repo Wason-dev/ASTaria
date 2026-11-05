@@ -22,18 +22,20 @@ function sameAttachments(left: ChatAttachment[] | undefined, right: ChatAttachme
   return JSON.stringify(left ?? []) === JSON.stringify(right ?? [])
 }
 
-type DraftOwner = { text: string; attachment: ChatAttachment | null; revision: number; currentRevision: { current: number }; instance: object; version: object; clear?: () => void }
+type DraftOwner = { text: string; attachments: ChatAttachment[]; revision: number; currentRevision: { current: number }; instance: object; version: object; clear?: () => void }
 // One window can unmount and reopen a focus composer while a request is being
 // reconciled. Its completion must reach the current owner of that draft key.
 const draftOwners = new Map<string, DraftOwner>()
-export function useChatDraftCompletion(key: string, text: string, attachment: ChatAttachment | null, currentRevision: { current: number }, clear: () => void) {
+export function useChatDraftCompletion(key: string, text: string, attachments: ChatAttachment[], currentRevision: { current: number }, clear: () => void) {
   const instance = useRef({})
-  const latest = useRef({ key, text, attachment, revision: currentRevision.current, currentRevision, clear })
-  latest.current = { key, text, attachment, revision: currentRevision.current, currentRevision, clear }
+  const latest = useRef({ key, text, attachments, revision: currentRevision.current, currentRevision, clear })
+  latest.current = { key, text, attachments, revision: currentRevision.current, currentRevision, clear }
   const register = (capture = false) => {
     const value = latest.current
     const previous = draftOwners.get(value.key)
-    const unchanged = previous && previous.text === value.text && previous.attachment === value.attachment
+    const sameDraftAttachments = previous && (previous.attachments === value.attachments
+      || (previous.attachments?.length === 0 && value.attachments?.length === 0))
+    const unchanged = previous && previous.text === value.text && sameDraftAttachments
       && (previous.instance !== instance.current || previous.revision === value.revision)
     if (!unchanged && !capture) { draftOwners.delete(value.key); return undefined }
     const owner = { ...value, instance: instance.current, version: unchanged ? previous.version : {} }

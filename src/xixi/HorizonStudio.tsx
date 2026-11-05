@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { KeyboardEvent, PointerEvent } from 'react'
 import { gsap } from 'gsap'
 import { setStringFlight, setStringFlightEdgeFrame } from '../prototype/stringFlight'
@@ -38,6 +38,17 @@ const dateLabel = (base: string, day: OrbitDay) => {
 
 /** A local draft of three days of actual scheduled work, committed only on completion. */
 export function HorizonStudio({ onReveal, onClose, onSaved, preview = false, onPreviewDayChange }: Props) {
+  const footer = useRef<HTMLElement>(null)
+  useLayoutEffect(() => {
+    const element = footer.current
+    if (!element || !document.documentElement.dataset.mobile) return
+    const observer = new ResizeObserver(entries => {
+      const height = entries[0]?.borderBoxSize?.[0]?.blockSize ?? element.offsetHeight
+      element.closest('dialog')?.style.setProperty('--horizon-footer-height', `${height}px`)
+    })
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [])
   const dialog = useRef<HTMLDialogElement>(null), canvas = useRef<HTMLCanvasElement>(null)
   const buttons = useRef(new Map<string, HTMLButtonElement>()), destinations = useRef(new Map<OrbitDay, HTMLButtonElement>())
   const [positionStyles] = useState(() => createHorizonPositionStyles(buttons.current))
@@ -393,7 +404,7 @@ export function HorizonStudio({ onReveal, onClose, onSaved, preview = false, onP
         onClick={() => { if (option.value === 'cancel') dismissSchedulingQuestion(); else void choose(option.value) }}>{option.label}</button>)}</div>
       <small>选择前不更改日程；分段保留完整时长，每段至少 15 分钟。</small>
     </section> : !preview && <div className="orbit-caption"><p>{draggedId ? dropDay !== null && dropDay !== day ? `松手，放到${DAYS[dropDay]}` : '沿光带排序 · 拖到顶部日期换天' : uncertain ? '保存结果待核对，请重试完成' : groupingNote || (changed ? '完成后保存新顺序 · 取消保留原安排' : currentGroups.length ? '拖动光带或组名排序 · 点击展开' : '')}</p></div>}
-    <footer className="orbit-footer">{preview ? <p className="horizon-preview-note">切换上方日期，查看不同日的安排。预览不会修改日程。</p> : <div className="horizon-tools"><div className="horizon-group-controls">
+    <footer ref={footer} className="orbit-footer">{preview ? <p className="horizon-preview-note">切换上方日期，查看不同日的安排。预览不会修改日程。</p> : <div className="horizon-tools"><div className="horizon-group-controls">
       <button type="button" title={manualDirty ? '先完成当前手动调整，再请求新的智能分组' : '请析熙按事项内容与关联重新建议分组'} disabled={loading || busy || suggesting || manualDirty || uncertain || refreshNeeded || !snapshot || phase !== 'ready' || groupEditor} onClick={() => { if (snapshot && !manualDirty) void suggestGroups(snapshot, true) }}>智能整理</button>
       <button type="button" disabled={loading || busy || uncertain || refreshNeeded || !snapshot || phase !== 'ready' || groupEditor || Boolean(schedulingQuestion)} onClick={() => { cancelSuggestion(); setGroupingNote(''); setExpanded(null); setGroupEditor(true) }}>调整分组</button>
       {suggesting && <button type="button" onClick={() => { cancelSuggestion(); setGroupingNote('已停止等待，当前分组保留') }}>停止等待</button>}

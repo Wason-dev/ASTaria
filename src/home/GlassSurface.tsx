@@ -6,7 +6,7 @@ import type { GlassRendering } from './glassRendering'
 import { observePageActivity, pageIsVisible } from '../stores/pageActivity'
 import { observeSceneFrames } from '../stores/sceneFrames'
 
-export type GlassMaterial = { transmission: number; blur: number; rim: number; shadow: number; reflection?: number }
+export type GlassMaterial = { transmission: number; blur: number; rim: number; shadow: number; reflection?: number; backdropBrightness?: number }
 export type GlassGeometryHandle = { update: (width: number, height: number, radius: number, progress: number) => void; pause: (width?: number, height?: number) => void }
 type Props = { width: number; height: number; radius: number; progress?: number; material?: GlassMaterial; responsive?: boolean; geometryRef?: Ref<GlassGeometryHandle> }
 
@@ -133,7 +133,8 @@ export function GlassSurface({ width, height, radius, progress = 0, material, re
       if (displacement.current?.getAttribute('scale') !== scale) displacement.current?.setAttribute('scale', scale)
     }
     const blur = material?.blur ?? HOME_GLASS.blur
-    useBackdrop(glassBackdropFilter(blur, svgBackdrop && edge.current?.getAttribute('href') ? id : undefined, mobile))
+    const brightness = 1 - (1 - (material?.backdropBrightness ?? 1)) * geometry.current.progress
+    useBackdrop(glassBackdropFilter(blur, svgBackdrop && edge.current?.getAttribute('href') ? id : undefined, mobile, brightness))
   }
   useImperativeHandle(geometryRef, () => ({ pause(nextWidth, nextHeight) {
     paused.current = true

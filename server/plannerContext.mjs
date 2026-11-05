@@ -9,17 +9,26 @@ function units(value) {
 }
 const budgetOf = (budget, fallback) => Math.max(64, Number.isFinite(budget) ? Math.floor(budget) : fallback)
 const clipped = (text, length) => String(text ?? '').length > length ? `${String(text).slice(0, length - 1)}…` : String(text ?? '')
+const freeTimePriority = task => task?.importance === 3 ? 'high' : task?.importance === 1 ? 'low' : 'normal'
 const overlaps = (a, b) => minuteOf(a.start) < minuteOf(b.end) && minuteOf(b.start) < minuteOf(a.end)
 const duration = ranges => ranges.reduce((sum, range) => sum + range.end - range.start, 0)
 const within = (ranges, window) => ranges.map(range => ({ start: Math.max(range.start, minuteOf(window.start)), end: Math.min(range.end, minuteOf(window.end)) }))
   .filter(range => range.end > range.start)
 
+// A planned row carries the timing source the model needs to reason about it.
+// Only a real task.freeTimeGoalId makes a block a free-time session; titles,
+// subjects and areas are never used to guess the category.
+function planRow(item, task) {
+  return { id: item.id, taskId: item.taskId, title: task?.title ?? '任务', kind: 'plan', start: item.start, end: item.end, location: '',
+    ...(task?.freeTimeGoalId ? { freeTimeGoalId: task.freeTimeGoalId, schedulingClass: 'free-time', priorityScope: 'within-free-time', freeTimePriority: freeTimePriority(task) }
+      : { schedulingClass: 'task' }) }
+}
+
 function scheduleRows(state, tasks, date) {
   const byId = new Map(tasks.map(task => [task.id, task]))
   const rows = [
     ...routinesForDay(state, date).filter(item => item.kind !== 'available').map(({ id, title, kind, start, end, location, sourceDate }) => ({ id, title, kind, start, end, location, ...(sourceDate ? { sourceDate } : {}) })),
-    ...blocksForDay(state, tasks, date).map(item => ({ id: item.id, taskId: item.taskId, title: byId.get(item.taskId)?.title ?? '任务',
-      kind: 'plan', start: item.start, end: item.end, location: '' })),
+    ...blocksForDay(state, tasks, date).map(item => planRow(item, byId.get(item.taskId))),
   ]
   // Tasks have no structured location field. Do not inherit the free window's
   // location (an off-site activity can occupy a school study window).

@@ -33,12 +33,12 @@ with DSStore.open(str(volume / '.DS_Store'), 'w+') as store:
     store['.']['pBBk'] = Bookmark.for_file(str(background))
     store['ASTaria.app']['Iloc'] = (274, 248)
     store['Applications']['Iloc'] = (626, 248)
-    store['安装与打开说明.txt']['Iloc'] = (764, 450)
+    store['安装与打开说明.txt']['Iloc'] = (764, 394)
 with DSStore.open(str(volume / '.DS_Store'), 'r') as store:
     assert store['ASTaria.app']['Iloc'] == (274, 248)
     assert store['Applications']['Iloc'] == (626, 248)
-    assert store['安装与打开说明.txt']['Iloc'] == (764, 450)
+    assert store['安装与打开说明.txt']['Iloc'] == (764, 394)
     assert store['.']['icvp']['backgroundType'] == 2
     assert store['.']['bwsp']['WindowBounds'] == '{{180, 100}, {900, 560}}'
 print(json.dumps({'status': 'passed', 'window': [900, 560], 'background': '.background/install.png',
-                  'icons': {'ASTaria.app': [274, 248], 'Applications': [626, 248], '安装与打开说明.txt': [764, 450]}}))
+                  'icons': {'ASTaria.app': [274, 248], 'Applications': [626, 248], '安装与打开说明.txt': [764, 394]}}))

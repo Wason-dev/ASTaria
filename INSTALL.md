@@ -6,7 +6,7 @@
 
 | 平台 | 安装形式 | 当前状态 |
 | --- | --- | --- |
-| macOS 13+ Apple Silicon（arm64） | DMG，拖入「应用程序」 | Developer ID 签名与 Apple 公证尚未完成 |
+| macOS 13+ Apple Silicon（arm64） | DMG，拖入「应用程序」 | 已完成 Developer ID 签名与 Apple 公证 |
 | Windows x64 | `setup.exe`（当前用户安装）或 portable ZIP | 未做 Authenticode 代码签名；未完成实机验证 |
 | Android 手机 | 发布渠道待公布 | 随 1.0.0 首次发布，当前无公开安装包 |
 | iOS（iPhone、iPad） | TestFlight / App Store 渠道待公布 | 随 1.0.0 首次发布，当前无 IPA 或 TestFlight 邀请 |
@@ -19,7 +19,7 @@
 2. 打开下载的 DMG，把 ASTaria.app 拖到 Applications 快捷方式上，再从「应用程序」打开。
 3. 安装后可推出磁盘映像。
 
-1.0.0 的 Developer ID 签名与 Apple 公证尚未完成。如系统提示无法验证开发者，先正常尝试打开一次，再到「系统设置 → 隐私与安全性」为 ASTaria 选择「仍要打开」并按提示确认；不要关闭全系统安全设置。如需核对包内签名，可在终端运行：
+本版 macOS App 已完成 Developer ID 签名与 Apple 公证。首次打开时，macOS 仍可能询问是否打开从互联网下载的应用。如提示签名无效、文件损坏或含恶意软件，请停止安装，并从官方渠道重新下载核对；不要关闭系统安全保护。如需核对包内签名，可在终端运行：
 
 ```sh
 /usr/bin/codesign --verify --deep --strict --verbose=2 "/Applications/ASTaria.app"
@@ -86,3 +86,5 @@ Beta12.1 的功能范围、回归检查与验收限制见 [Beta12.1 发布说明
 ## 反馈
 
 请在 [Issues](https://github.com/Wason-dev/ASTaria/issues) 说明版本、系统与复现步骤；附日志前先移除聊天、课表、API Key 等个人信息。安全问题请按 [SECURITY.md](SECURITY.md) 私下报告。
+
+附件使用限制：v1.0 图片单张 20 MiB、每条消息图片合计 20 MiB，不限制图片张数；PDF、DOCX、XLSX/XLS、CSV/TSV 单个 200 MiB，每条一份文档且不与图片混发。大文件仍受解析容量及设备可用内存约束。JSON 备份仍为 32 MiB 上限，含大附件时可能无法完整导出。

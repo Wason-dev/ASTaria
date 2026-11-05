@@ -1,3 +1,5 @@
+import { streamedNativeResponse } from './networkStream'
+import type { NativeNetworkEvent } from './networkStream'
 /// <reference lib="webworker" />
 import initSQLJs from 'sql.js'
 import wasmUrl from 'sql.js/dist/sql-wasm.wasm?url'
@@ -10,7 +12,8 @@ import { indexedSnapshots } from './snapshots.mjs'
 // @ts-expect-error Snapshot codecs share their checks with bridge contract tests.
 import { decodeSnapshot, encodeSnapshot } from './snapshotCodec.mjs'
 
-type Request = { id: string; kind: string; path?: string; input?: unknown; headers?: Record<string, string>; platform?: string; result?: unknown; error?: string }
+type Request = { id: string; kind: string; path?: string; input?: unknown; headers?: Record<string, string>; platform?: string; result?: unknown; error?: string; event?: NativeNetworkEvent }
+const networkStreams = new Map<string, (event: NativeNetworkEvent) => void>()
 const bridges = new Map<string, { resolve: (value: unknown) => void; reject: (error: Error) => void; cleanup: () => void }>()
 const bridge = (operation: string, input?: unknown, signal?: AbortSignal): Promise<unknown> => new Promise((resolve, reject) => {
   if (signal?.aborted) { reject(signal.reason ?? new DOMException('已取消', 'AbortError')); return }
@@ -25,6 +28,14 @@ let starting: Promise<void> | undefined
 const controllers = new Map<string, AbortController>()
 self.onmessage = async (event: MessageEvent<Request>) => {
   const request = event.data
+  if (request.kind === 'network-event' || request.kind === 'network-error') {
+    const emit = networkStreams.get(request.id)
+    if (!emit) return
+    const event = request.kind === 'network-error' ? { type: 'error' as const, error: request.error } : request.event
+    if (event) emit(event)
+    if (event?.type === 'end' || event?.type === 'error') networkStreams.delete(request.id)
+    return
+  }
   if (request.kind === 'cancel') { controllers.get(request.id)?.abort(); return }
   if (request.kind === 'bridge-result') {
     const pending = bridges.get(request.id); if (!pending) return
@@ -45,9 +56,14 @@ self.onmessage = async (event: MessageEvent<Request>) => {
           status: () => bridge('secrets.status'), read: () => bridge('secrets.read'),
           save: (key: string) => bridge('secrets.write', key), remove: () => bridge('secrets.remove'),
         }
-        const fetcher = async (url: string, options: RequestInit = {}) => {
-          const response = await bridge('network.request', { url, method: options.method ?? 'GET', headers: options.headers, body: options.body }, options.signal ?? undefined) as { status: number; headers: Record<string, string>; body: string }
-          return new Response(response.body, { status: response.status, headers: response.headers })
+        const fetcher = (url: string, options: RequestInit = {}) => {
+          const id = crypto.randomUUID()
+          return streamedNativeResponse(emit => {
+            networkStreams.set(id, emit)
+            self.postMessage({ kind: 'bridge', id, operation: 'network.request', input: {
+              url, method: options.method ?? 'GET', headers: options.headers, body: options.body,
+            } })
+          }, () => { networkStreams.delete(id); self.postMessage({ kind: 'network-cancel', id }) }, options.signal)
         }
         session = await createMobileSession({ SQL, storage, serviceOptions: { vault, fetcher, platform: request.platform, persona, working } })
       })()

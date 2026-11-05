@@ -20,6 +20,7 @@ import { contextUnits, fitContext } from './contextBudget.mjs'
 import { resolveContextBudget } from './modelSettingsCore.mjs'
 export { contextUnits } from './contextBudget.mjs'
 import { DEFAULT_INITIAL_MINUTES, initialTaskSchedule, onlyRecordRequested, recordOnlyTaskRequested } from './autoSchedule.mjs'
+import { initialTaskScheduleWithFreeTime, yieldFreeTimeForPlans, freeTimeChangeActions, preserveExistingPlansRequested } from './freeTimePriority.mjs'
 import { replanTimetableConflicts } from './timetableReplan.mjs'
 import { expandRecurringTaskDrafts } from './taskRecurrence.mjs'
 import { TASK_RECEIPT_CAPABILITIES } from '../src/domain/receiptCapabilities.ts'
@@ -30,7 +31,7 @@ import { conversationHasDocuments, readAttachment, attachmentImages } from './ch
 import { sourceURL, sourcesFromPages } from '../src/xixi/sourceMetadata.ts'
 import { abortSignalAny } from './abortSignal.mjs'
 import { createThinkingProgress } from './thinkingProgress.mjs'
-import { contextMeterKey } from './contextUsage.mjs'
+import { contextMeterKey, updateContextMeter } from './contextUsage.mjs'
 import { taskCollectionChanges } from './taskCollections.mjs'
 import { RECEIPT_NOTES_SCHEMA, validateReceiptNotes, receiptNoteBasis } from './receiptExplanations.mjs'
 import { publicExecutionIssue } from '../src/xixi/executionIssue.ts'
@@ -153,7 +154,7 @@ export const XIXI_TOOLS = [
   tool('remove_day_event', '移除已读取的单日活动，保留周模板和其他任务', {
     id: str('单日活动ID'), expectedRevision: { type: 'integer', minimum: 0 }, evidence: plannerEvidence,
   }, ['id', 'expectedRevision', 'evidence']),
-  tool('plan_tasks', '在已读取的可用窗口保存1–8段日历时段；顺延时新增与原id移动同批提交，保留锁定与DDL。明确选择直接保存后再回复', {
+  tool('plan_tasks', '在已读取的可用窗口保存1–8段日历时段；普通任务优先占更早空档，可占未开始、未锁定的余时时段，代码会自动顺延余时并返回真实变化。余时行带schedulingClass=free-time、priorityScope=within-free-time和freeTimePriority；该优先级只比较余时目标彼此，不压过普通任务。顺延时新增与原id移动同批提交，保留锁定与DDL。明确选择直接保存后再回复', {
     expectedRevision: { type: 'integer', minimum: 0 },
     plans: { type: 'array', minItems: 1, maxItems: 8, items: { ...objectSchema({
       id: str('现有未锁定计划ID，新增时省略'), taskId: str('任务ID'), date: str('日期 YYYY-MM-DD'), start: str('开始 HH:mm'), end: str('结束 HH:mm'),
@@ -301,9 +302,29 @@ function requireDateIntent(draft) {
     throw new ValidationError('startAt 仅保存 YYYY-MM-DD 日期意向；精确钟点请先创建或读取任务，再用 read_planner 和 plan_tasks 安排时段')
   }
 }
+// Scheduling class comes only from stored task facts: a reminder keeps its
+// reminder kind, a real freeTimeGoalId marks a free-time session, everything
+// else is an ordinary task. Titles, subjects and areas never decide this.
+function schedulingClass(task) {
+  if (task?.kind === 'reminder') return 'reminder'
+  return task?.freeTimeGoalId ? 'free-time' : 'task'
+}
+function freeTimePriority(task) {
+  return task?.importance === 3 ? 'high' : task?.importance === 1 ? 'low' : 'normal'
+}
 function taskView(task) {
   if (!task) return null
-  return Object.fromEntries(['id', 'title', 'collection', 'due', 'startAt', 'estimateMin', 'kind', 'relations', 'occurrence', 'freeTimeGoalId', 'status', 'importance', 'updatedAt'].filter(key => task[key] !== undefined).map(key => [key, task[key]]))
+  return { ...Object.fromEntries(['id', 'title', 'collection', 'due', 'startAt', 'estimateMin', 'kind', 'relations', 'occurrence', 'freeTimeGoalId', 'status', 'importance', 'updatedAt'].filter(key => task[key] !== undefined).map(key => [key, task[key]])), schedulingClass: schedulingClass(task),
+    ...(task.freeTimeGoalId ? { priorityScope: 'within-free-time', freeTimePriority: freeTimePriority(task) } : {}) }
+}
+// A planned block keeps the timing source in the overview and in its paged
+// continuation, so budget truncation never loses whether this slot belongs to
+// a free-time goal or to an ordinary task.
+function plannerBlockView(block, task, state) {
+  return { ...block, title: task?.title,
+    ...(task?.freeTimeGoalId ? { freeTimeGoalId: task.freeTimeGoalId, schedulingClass: 'free-time', priorityScope: 'within-free-time', freeTimePriority: freeTimePriority(task) }
+      : { schedulingClass: 'task' }),
+    derivedFromStartAt: !state.blocks.some(item => item.id === block.id) }
 }
 function recurringScheduling(tasks, plans) {
   const occurrences = tasks.filter(task => task.occurrence)
@@ -652,7 +673,7 @@ export function createXixi({ db, complete, webSearch, persona, working, now = ()
     const routineRows = routinesForDay(state, date)
     const collections = {
       routines: routineRows.map(({ id, title, kind, start, end, location, items, sourceDate }) => ({ id, title, kind, start, end, location, items, ...(sourceDate ? { sourceDate, editTool: 'save_day_events' } : {}) })),
-      blocks: blocks.map(block => ({ ...block, title: byId.get(block.taskId)?.title, derivedFromStartAt: !state.blocks.some(item => item.id === block.id) })),
+      blocks: blocks.map(block => plannerBlockView(block, byId.get(block.taskId), state)),
       tasks: datedTasks.map(task => ({ ...taskView(task), ...(task.notes ? { notes: task.notes } : {}),
         ...(state.details[task.id] ? { preparation: state.details[task.id] } : {}) })),
       carry: carryItems(state, tasks, date),
@@ -700,8 +721,7 @@ export function createXixi({ db, complete, webSearch, persona, working, now = ()
       dayException,
       routines: boundedRows(routinesForDay(state, date), 20, Math.floor(units * .22), routine => ({ id: routine.id, title: routine.title,
         kind: routine.kind, start: routine.start, end: routine.end, location: routine.location, items: routine.items.slice(0, 8) })),
-      blocks: boundedRows(blocks, 20, Math.floor(units * .22), block => ({ ...block, title: byId.get(block.taskId)?.title,
-        derivedFromStartAt: !state.blocks.some(item => item.id === block.id) })),
+      blocks: boundedRows(blocks, 20, Math.floor(units * .22), block => plannerBlockView(block, byId.get(block.taskId), state)),
       tasks: boundedRows(datedTasks, 16, Math.floor(units * .26), task => ({ ...taskView(task),
         ...(state.details[task.id] ? { preparation: { ...state.details[task.id], items: state.details[task.id].items.slice(0, 12), preparation: clipped(state.details[task.id].preparation, 360) } } : {}) })),
       carry: boundedRows(carryItems(state, tasks, date), 20, Math.floor(units * .18), item => ({ ...item, sources: item.sources.slice(0, 5) })),
@@ -758,7 +778,7 @@ export function createXixi({ db, complete, webSearch, persona, working, now = ()
   }
   function applyPlannerTool(name, args, input, id, parentOperationId) {
     const state = db.getPlanner()
-    let actions, summary, replanning, evidenceSourceIds = []
+    let actions, summary, replanning, freeTimeReflow, evidenceSourceIds = []
     if (state.revision !== args.expectedRevision) throw new ValidationError('安排已在其他窗口更新，请先重新读取', 409)
     if (['plan_tasks', 'remove_plan', 'save_day_events', 'remove_day_event', 'set_day_timetable', 'restore_day_timetable', 'set_calendar_exception', 'edit_weekly_timetable'].includes(name) && !timezoneMatches(input.context.timezone)) {
       throw new ValidationError(`日程使用本机时区 ${plannerTimezone()}，与当前页面时区不同；统一时区后我再安排`, 409)
@@ -870,8 +890,12 @@ export function createXixi({ db, complete, webSearch, persona, working, now = ()
           throw error
         }
       }
-      actions = plans.map(block => ({ type: 'save-block', block }))
+      freeTimeReflow = preserveExistingPlansRequested(input.text) ? { changes: [], shortfalls: [] }
+        : yieldFreeTimeForPlans({ state, allTasks: tasks, plans, now: at,
+          bufferMin: preferences().scheduling?.bufferMin ?? 10 }, freeTime.priorityContext())
+      actions = [...plans.map(block => ({ type: 'save-block', block })), ...freeTimeChangeActions(freeTimeReflow.changes)]
       summary = `安排 ${plans.length} 段任务时间：${plans.map(plan => `${plan.date} ${plan.start}–${plan.end}`).join('、')}`
+      if (freeTimeReflow.changes.length) summary += `；${freeTimeReflow.changes.length} 段余时为普通任务让位`
     } else if (name === 'remove_plan') {
       const block = state.blocks.find(item => item.id === identifier(args.id))
       if (!block) throw new ValidationError('找不到这段安排', 404)
@@ -891,10 +915,12 @@ export function createXixi({ db, complete, webSearch, persona, working, now = ()
     }
     db.assertTurnWritable(input.requestId, evidenceSourceIds)
     const operation = db.applyPlannerOperation({ id, requestId: input.requestId, summary, actions, expectedRevision: args.expectedRevision,
-      ...(parentOperationId ? { parentOperationId } : {}) })
+      ...(parentOperationId ? { parentOperationId } : {}) }, { scenario: Boolean(freeTimeReflow?.changes.length) })
     const updated = db.getPlanner()
     return { ok: true, revision: updated.revision, operation: operationForContext(operation), evidenceSourceIds,
       ...(name === 'plan_tasks' ? { savedPlans: operation.planChanges.map(change => change.after).filter(Boolean), notice: '这些是已实际保存的日历时段，按 savedPlans 报告执行结果。' } : {}),
+      ...(freeTimeReflow?.changes.length ? { freeTimeChanges: freeTimeReflow.changes, freeTimeShortfalls: freeTimeReflow.shortfalls,
+        priorityPolicy: 'ordinary_tasks_before_flexible_free_time' } : {}),
       ...(name === 'remove_day_event' ? { removedEventIds: actions.map(action => action.id) } : {}),
       ...(name === 'save_day_events' ? { savedEvents: actions.map(action => updated.dayEvents.find(event => event.id === action.event.id)),
         conflicts: eventConflicts(updated, actions.map(action => action.event)),
@@ -1118,6 +1144,7 @@ export function createXixi({ db, complete, webSearch, persona, working, now = ()
             version: selectedFreeTimeGoal.version, outlineInReadFreeTime: true }
           : freeTimeGoalOutline(selectedFreeTimeGoal) : null,
         planner: plannerContext, today: todayContext,
+        schedulingPolicy: { ordinaryTasksBeforeFreeTime: true, freeTimePriorityScope: 'within-free-time', protected: ['locked', 'started', 'completed', 'doing'] },
         tasks: facts, selectedTask, areas, taskCount: allTasks.length, moreTasksAvailable: facts.length < allTasks.length,
         companion: companionState ? { handoff,
           freeTimeGoals: (companionState.freeTimeGoals ?? []).slice(0, 8).map(goal => {
@@ -1617,6 +1644,7 @@ export function createXixi({ db, complete, webSearch, persona, working, now = ()
       const missing = schedulable.filter(task => !explicitPlans.some(plan => plan.taskId === task.id))
       return { ok: true, operation: operationForContext(operation), operations: [schedule.operation], scheduling: {
         ...taskSchedulingReceipt(missing), changed: true, required: Boolean(missing.length), savedPlans: schedule.savedPlans, recordedTaskIds,
+        freeTimeChanges: schedule.freeTimeChanges ?? [], freeTimeShortfalls: schedule.freeTimeShortfalls ?? [],
         requirements: schedulable.map(task => ({ taskId: task.id, title: task.title, date: task.startAt,
           ...(explicitPlans.find(plan => plan.taskId === task.id) ? { slot: explicitPlans.find(plan => plan.taskId === task.id) } : {}) })),
         notice: missing.length ? 'savedPlans已实际写入；其余taskIds尚未排入日历，请继续完成。' : '事项与指定日历时段已在同一事务保存；按savedPlans确认。' } }
@@ -1633,15 +1661,19 @@ export function createXixi({ db, complete, webSearch, persona, working, now = ()
       const title = draftsByTask.get(task.id).scheduleWindow ?? (mentionedWindows.length === 1 ? mentionedWindows[0] : null)
       return title ? [[task.id, title]] : []
     }))
-    const scheduled = initialTaskSchedule({ state, allTasks: db.listTasks(), tasks: schedulable, now: clock(),
+    const scheduleInitial = preserveExistingPlansRequested(input.text) ? options => ({ ...initialTaskSchedule(options), freeTimeChanges: [], freeTimeShortfalls: [] })
+      : options => initialTaskScheduleWithFreeTime(options, freeTime.priorityContext())
+    const scheduled = scheduleInitial({ state, allTasks: db.listTasks(), tasks: schedulable, now: clock(),
       idForBlock: (taskId, index) => stableId(id, 'initial-block', taskId, index), bufferMin: preferences().scheduling?.bufferMin ?? 10, windowByTask,
       dateByTask: new Map(schedulable.flatMap(task => draftsByTask.get(task.id).scheduleDate ? [[task.id, draftsByTask.get(task.id).scheduleDate]] : [])) })
     const initialEstimates = scheduled.allocations.filter(item => item.estimated && item.scheduledMin > 0)
     const automatic = scheduled.plans.length ? db.applyPlannerOperation({ id: stableId(id, 'initial-schedule'), requestId: input.requestId, parentOperationId: id,
       summary: `自动安排 ${scheduled.plans.length} 段任务时间：${scheduled.plans.map(block => `${block.date} ${block.start}–${block.end}`).join('、')}${initialEstimates.length ? `；${initialEstimates.length} 项未估时事项先按${DEFAULT_INITIAL_MINUTES}分钟预留（可调整）` : ''}`,
-      actions: scheduled.plans.map(block => ({ type: 'save-block', block })), expectedRevision: state.revision }, { scenario: true }) : null
+      actions: [...scheduled.plans.map(block => ({ type: 'save-block', block })), ...freeTimeChangeActions(scheduled.freeTimeChanges)], expectedRevision: state.revision }, { scenario: true }) : null
     return { ok: true, operation: operationForContext(operation), ...(automatic ? { operations: [operationForContext(automatic)] } : {}),
-      scheduling: { changed: Boolean(automatic), required: false, recordedTaskIds, savedPlans: automatic?.planChanges.map(change => change.after).filter(Boolean) ?? [],
+      scheduling: { changed: Boolean(automatic), required: false, recordedTaskIds, savedPlans: scheduled.plans,
+        freeTimeChanges: scheduled.freeTimeChanges, freeTimeShortfalls: scheduled.freeTimeShortfalls,
+        priorityPolicy: 'ordinary_tasks_before_flexible_free_time',
         ...recurringScheduling(created, scheduled.plans),
         allocations: scheduled.allocations, unscheduled: scheduled.unscheduled, evidence: scheduled.evidence,
         ...(scheduled.unscheduled.length ? { nextAction: { kind: 'resolve_unscheduled',
@@ -2016,7 +2048,7 @@ export function createXixi({ db, complete, webSearch, persona, working, now = ()
           let response
           try {
             const forcePlannerRead = Boolean(plannerReview()?.pending)
-            response = await completeWithClock({ messages, ...(last ? {} : { tools: receiptRepair ? tools(input).filter(tool => ['finish_response', 'ask_user'].includes(tool.function.name)) : tools(input), ...(forcePlannerRead ? { tool_choice: { type: 'function', function: { name: 'read_planner' } } } : {}) }), max_tokens: 1800 }, input.context.timezone, onEvent ? delta => {
+            response = await completeWithClock({ messages, ...(last ? {} : { tools: receiptRepair ? tools(input).filter(tool => ['finish_response', 'ask_user'].includes(tool.function.name)) : tools(input), ...(forcePlannerRead ? { tool_choice: { type: 'function', function: { name: 'read_planner' } } } : {}) }) }, input.context.timezone, onEvent ? delta => {
               try { assertActive(modelContext.sourceMessageIds) }
               catch { progress?.stop(); return }
               if (plannerReview()?.pending && delta.type !== 'reasoning') return
@@ -2024,16 +2056,18 @@ export function createXixi({ db, complete, webSearch, persona, working, now = ()
               else progress?.stop()
               emit({ type: 'phase', phase: delta.type === 'reasoning' ? 'thinking' : 'replying' })
               emit({ ...delta, round: liveRound })
-            } : undefined, signal, usage => {
+            } : undefined, signal, (usage, sample = {}) => {
               try {
                 assertActive(modelContext.sourceMessageIds)
                 // A new round's preflight estimate has no output yet. Show it
                 // live, but don't erase the last measured response if it fails
                 // before generating anything (for example an HTTP rejection).
-                if (usage.source === 'provider' || usage.outputTokens > 0 || !db.getPreference(contextMeterKey(input.conversationId))) {
-                  db.setPreference(contextMeterKey(input.conversationId), { requestId: input.requestId, usage })
-                }
-                emit({ type: 'context-usage', usage })
+                const key = contextMeterKey(input.conversationId)
+                const previous = db.getPreference(key)
+                const meter = updateContextMeter(previous, usage, { requestId: input.requestId,
+                  invocationId: sample.invocationId ?? `${input.requestId}:${liveRound}`, completed: sample.completed })
+                if (usage.source === 'provider' || usage.outputTokens > 0 || !previous) db.setPreference(key, meter)
+                emit({ type: 'context-usage', usage: meter.usage })
               } catch { /* A cancelled turn or optional meter cannot affect execution. */ }
             }, forcePlannerRead ? 'planner-required-read' : receiptRepair ? 'receipt-explanation' : undefined)
           } finally { progress?.stop() }

@@ -1,5 +1,30 @@
 apply plugin: 'com.android.application'
 
+def releaseSigningPropertiesPath = System.getenv('ASTARIA_ANDROID_SIGNING_PROPERTIES')
+def releaseSigningPropertiesFile = releaseSigningPropertiesPath
+    ? new File(releaseSigningPropertiesPath)
+    : new File(System.getProperty('user.home'), 'Library/Application Support/ASTaria/signing/android-release.properties')
+def releaseSigningProperties = new Properties()
+if (releaseSigningPropertiesFile.exists()) {
+    if (!releaseSigningPropertiesFile.isFile() || java.nio.file.Files.isSymbolicLink(releaseSigningPropertiesFile.toPath())) {
+        throw new GradleException('Android release signing properties must be a regular local file.')
+    }
+    releaseSigningPropertiesFile.withInputStream { releaseSigningProperties.load(it) }
+}
+
+def releaseSigningKeys = ['storeFile', 'storePassword', 'keyAlias', 'keyPassword']
+def releaseSigningPresent = releaseSigningKeys.any { releaseSigningProperties.getProperty(it)?.trim() }
+def releaseSigningConfigured = releaseSigningKeys.every { releaseSigningProperties.getProperty(it)?.trim() }
+if (releaseSigningPresent && !releaseSigningConfigured) {
+    throw new GradleException('Android release signing configuration is incomplete.')
+}
+if (releaseSigningConfigured) {
+    def keystore = new File(releaseSigningProperties.getProperty('storeFile').trim())
+    if (!keystore.isFile() || java.nio.file.Files.isSymbolicLink(keystore.toPath())) {
+        throw new GradleException('Android release keystore is missing or is not a regular file.')
+    }
+}
+
 android {
     namespace = "dev.wason.ASTaria"
     compileSdk = rootProject.ext.compileSdkVersion
@@ -16,11 +41,29 @@ android {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    signingConfigs {
+        release {
+            if (releaseSigningConfigured) {
+                storeFile = file(releaseSigningProperties.getProperty('storeFile').trim())
+                storePassword = releaseSigningProperties.getProperty('storePassword')
+                keyAlias = releaseSigningProperties.getProperty('keyAlias').trim()
+                keyPassword = releaseSigningProperties.getProperty('keyPassword')
+            }
+        }
+    }
     buildTypes {
         release {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+            if (releaseSigningConfigured) signingConfig signingConfigs.release
         }
+    }
+}
+
+gradle.taskGraph.whenReady { graph ->
+    def releasePackageTasks = ['assembleRelease', 'bundleRelease', 'packageRelease', 'packageReleaseBundle']
+    if (!releaseSigningConfigured && graph.allTasks.any { it.project == project && releasePackageTasks.contains(it.name) }) {
+        throw new GradleException('Release APK/AAB packaging requires the local ASTaria Android release signing configuration.')
     }
 }
 

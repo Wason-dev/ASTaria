@@ -13,7 +13,7 @@ export type ParsedDocument = { format: DocumentFormat; sections: DocumentSection
 export type ChatDocumentAttachment = {
   kind: 'document'; name: string; mime: typeof DOCUMENT_MIME[DocumentFormat]; size: number; data: string; document: ParsedDocument
 }
-export const DOCUMENT_MAX_BYTES = 10 * 1024 * 1024
+export const DOCUMENT_MAX_BYTES = 200 * 1024 * 1024
 export const DOCUMENT_MAX_TEXT = 1_000_000
 export const DOCUMENT_MAX_SECTIONS = 2000
 export const DOCUMENT_MAX_IMAGE_BYTES = 8 * 1024 * 1024
@@ -79,7 +79,7 @@ export function documentContext(attachment: ChatDocumentAttachment, messageId?: 
 
 export function assertDocumentSize(size: number) {
   if (!Number.isSafeInteger(size) || size < 1) throw new Error('文档内容为空')
-  if (size > DOCUMENT_MAX_BYTES) throw new Error('文档大小不能超过 10 MiB')
+  if (size > DOCUMENT_MAX_BYTES) throw new Error(`文档大小不能超过 ${DOCUMENT_MAX_BYTES / 1024 / 1024} MiB`)
 }
 
 /** Cheap signature validation is shared by the local API and reader worker. */

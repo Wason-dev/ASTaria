@@ -17,6 +17,7 @@ public class MainActivity extends BridgeActivity {
             }
         };
         registerPlugin(ASTariaSecretsPlugin.class);
+        registerPlugin(ASTariaNetworkPlugin.class);
         registerPlugin(ASTariaAppearancePlugin.class);
         super.onCreate(savedInstanceState);
     }

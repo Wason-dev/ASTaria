@@ -4,6 +4,8 @@ import { deflateSync } from 'node:zlib'
 import { readChatAttachment, readChatImage, CHAT_IMAGE_ACCEPT, CHAT_IMAGE_MAX_BYTES, chatImageSize } from '../src/xixi/chatAttachments.ts'
 import { CHAT_IMAGE_MAX_EDGE, CHAT_IMAGE_MAX_PIXELS, CHAT_IMAGE_MAX_BASE64_LENGTH, inspectChatImage } from '../src/xixi/chatImagePolicy.ts'
 import { MAX_CHAT_IMAGE_BYTES, CHAT_IMAGE_TYPES, normalizeChatAttachments } from '../server/chatAttachments.mjs'
+import { CHAT_ATTACHMENT_MAX_DOCUMENTS, CHAT_ATTACHMENT_MAX_IMAGE_TOTAL_BYTES, chatAttachmentBatchError } from '../src/xixi/chatAttachmentLimits.ts'
+import { requestRecord } from '../src/xixi/pendingChatRequest.ts'
 
 // Real 2 × 3 images generated and decoded offline, including all supported headers.
 const fixtures = {
@@ -78,13 +80,13 @@ test('browser FileReader encodes inspected original bytes asynchronously and pro
 })
 
 test('client and server share the exact byte, MIME, edge and pixel limits', () => {
-  assert.equal(CHAT_IMAGE_MAX_BYTES, 10 * 1024 * 1024)
+  assert.equal(CHAT_IMAGE_MAX_BYTES, 20 * 1024 * 1024)
   assert.equal(MAX_CHAT_IMAGE_BYTES, CHAT_IMAGE_MAX_BYTES)
   assert.equal(CHAT_IMAGE_MAX_EDGE, 8192)
   assert.equal(CHAT_IMAGE_MAX_PIXELS, 16_777_216)
   assert.equal(CHAT_IMAGE_MAX_BASE64_LENGTH, Math.ceil(CHAT_IMAGE_MAX_BYTES / 3) * 4)
   assert.deepEqual([...CHAT_IMAGE_TYPES], CHAT_IMAGE_ACCEPT.split(','))
-  assert.equal(chatImageSize(CHAT_IMAGE_MAX_BYTES), '10.0 MiB')
+  assert.equal(chatImageSize(CHAT_IMAGE_MAX_BYTES), '20.0 MiB')
 })
 
 for (const [name, encoded] of Object.entries(fixtures)) {
@@ -108,7 +110,7 @@ for (const [name, encoded] of Object.entries(fixtures)) {
   })
 }
 
-for (const size of [2 * 1024 * 1024 + 1, CHAT_IMAGE_MAX_BYTES - 1, CHAT_IMAGE_MAX_BYTES]) {
+for (const size of [11 * 1024 * 1024 + 1, CHAT_IMAGE_MAX_BYTES - 1, CHAT_IMAGE_MAX_BYTES]) {
   test(`${size} original bytes are accepted without compression or resizing on either side`, async () => {
     const bytes = paddedPng(size)
     let calls = 0
@@ -137,7 +139,7 @@ test('empty and oversized files are rejected before reading or decoding', async 
   let reads = 0, decodes = 0
   for (const size of [0, CHAT_IMAGE_MAX_BYTES + 1]) {
     const file = { size, name: 'x.png', type: 'image/png', arrayBuffer: () => { reads++; throw new Error('must not read') } }
-    await assert.rejects(readChatImage(file, { decodeImage: async () => { decodes++; return { width: 2, height: 3 } } }), size ? /10 MiB/u : /不能为空/u)
+    await assert.rejects(readChatImage(file, { decodeImage: async () => { decodes++; return { width: 2, height: 3 } } }), size ? /20 MiB/u : /不能为空/u)
   }
   assert.equal(reads, 0); assert.equal(decodes, 0)
 })
@@ -307,4 +309,49 @@ test('PDF library control packets cannot terminate attachment reading; cancel ow
   await assert.rejects(pending, /已取消读取文档/)
   assert.equal(instance.terminated, true)
   assert.equal(instance.onmessage, null)
+})
+
+test('client, retry store and service share one multi-attachment budget contract', () => {
+  assert.equal(CHAT_ATTACHMENT_MAX_IMAGE_TOTAL_BYTES, 20 * 1024 * 1024)
+  assert.equal(CHAT_ATTACHMENT_MAX_DOCUMENTS, 1)
+  const image = size => ({ kind: 'image', size })
+  const document = size => ({ kind: 'document', size })
+  assert.equal(chatAttachmentBatchError([]), undefined)
+  assert.equal(chatAttachmentBatchError([document(png.length)]), undefined)
+  // There is no image-count cap; any number of images is limited by combined bytes only.
+  assert.equal(chatAttachmentBatchError([image(1), image(2), image(3), image(4)]), undefined)
+  assert.equal(chatAttachmentBatchError([image(1), image(2), image(3), image(4), image(5)]), undefined)
+  assert.equal(chatAttachmentBatchError(Array.from({ length: 32 }, () => image(1024))), undefined)
+  assert.equal(chatAttachmentBatchError(Array.from({ length: 32 }, () => image(1024 * 1024))), '图片总大小不能超过 20 MiB')
+  assert.equal(chatAttachmentBatchError([document(1), document(2)]), '每条消息只能添加一份文档')
+  assert.equal(chatAttachmentBatchError([document(1), image(1)]), '文档不能和图片一起发送')
+  assert.equal(chatAttachmentBatchError([image(CHAT_ATTACHMENT_MAX_IMAGE_TOTAL_BYTES)]), undefined)
+  assert.equal(chatAttachmentBatchError([image(CHAT_ATTACHMENT_MAX_IMAGE_TOTAL_BYTES), image(1)]), '图片总大小不能超过 20 MiB')
+})
+
+test('one message may carry more than four original images without changing their bytes', async () => {
+  const first = await readChatImage(fileFor(png), { decodeImage: decodeHeader })
+  const second = await readChatImage(fileFor(Buffer.from(fixtures.jpeg, 'base64'), 'image/jpeg', '第二张.jpg'), { decodeImage: decodeHeader })
+  const five = [first, second, first, second, first]
+  assert.equal(normalizeChatAttachments(five).length, 5)
+  assert.deepEqual(normalizeChatAttachments(five), five)
+  assert.deepEqual(normalizeChatAttachments([]), undefined)
+  // The combined byte budget still applies; a count cap does not.
+  assert.equal(chatAttachmentBatchError(normalizeChatAttachments(five).map(item => ({ kind: 'image', size: item.size }))), undefined)
+})
+
+test('an unsent multi-image message survives the pending-send projection used for retry identity', () => {
+  const context = { page: 'home', timezone: 'Asia/Shanghai' }
+  const images = [serverImage(png), serverImage(Buffer.from(fixtures.jpeg, 'base64'), 'image/jpeg'), serverImage(Buffer.from(fixtures.webp, 'base64'), 'image/webp')]
+  const fiveImages = images.concat(images.slice(0, 2))
+  assert.equal(fiveImages.length, 5)
+  assert.deepEqual(requestRecord({ requestId: 'multi-1', conversationId: 'main', text: '', context, attachments: fiveImages }).attachments, fiveImages)
+  assert.deepEqual(requestRecord({ requestId: 'multi-3', conversationId: 'main', text: '', context, attachments: images }).attachments, images)
+  const document = { kind: 'document', name: '资料.csv', mime: 'text/csv', size: 3, data: 'data:text/csv;base64,YSxi', document: { format: 'csv', sections: [{ label: '表格', text: 'a,b' }], warnings: [] } }
+  assert.deepEqual(requestRecord({ requestId: 'doc-1', conversationId: 'main', text: '', context, attachments: [document] }).attachments, [document])
+  // Over-budget image bytes are still rejected for retry records.
+  const overBudget = Array.from({ length: 5 }, () => ({ ...images[0], size: 5 * 1024 * 1024 }))
+  for (const attachments of [overBudget, [images[0], document], [document, document]]) {
+    assert.throws(() => requestRecord({ requestId: 'bad', conversationId: 'main', text: '', context, attachments }), /无法读取发送记录/)
+  }
 })

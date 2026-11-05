@@ -7,7 +7,7 @@ import { documentSummary, isDocumentAttachment } from './documentAttachment'
 export function ChatAttachmentPicker({ onFiles, disabled = false, id }: { onFiles: (files: File[]) => void; disabled?: boolean; id: string }) {
   const input = useRef<HTMLInputElement>(null)
   return <>
-    <input ref={input} hidden id={id} type="file" accept={CHAT_ATTACHMENT_ACCEPT} disabled={disabled} onChange={event => {
+    <input ref={input} hidden id={id} type="file" accept={CHAT_ATTACHMENT_ACCEPT} multiple disabled={disabled} onChange={event => {
       const files = Array.from(event.currentTarget.files ?? [])
       event.currentTarget.value = ''
       if (files.length) onFiles(files)
@@ -18,17 +18,18 @@ export function ChatAttachmentPicker({ onFiles, disabled = false, id }: { onFile
   </>
 }
 
-export function ChatAttachmentPreview({ attachment, error, reading, readingLabel = '正在读取附件…', onRemove, disabled = false }: { attachment: ChatAttachment | null; error: string; reading: boolean; readingLabel?: string; onRemove: () => void; disabled?: boolean }) {
-  if (!attachment && !error && !reading) return null
+export function ChatAttachmentPreview({ attachments, error, reading, readingLabel = '正在读取附件…', onRemove, onCancelReading, disabled = false }: { attachments: ChatAttachment[]; error: string; reading: boolean; readingLabel?: string; onRemove: (index: number) => void; onCancelReading: () => void; disabled?: boolean }) {
+  if (!attachments.length && !error && !reading) return null
+  const document = attachments.find(isDocumentAttachment)
   return <div className="xixi-attachment-preview" aria-busy={reading}>
-    {attachment && <div className="xixi-attachment-chip">
+    {attachments.map((attachment, index) => <div className="xixi-attachment-chip" key={index}>
       {isDocumentAttachment(attachment) ? <svg className="xixi-document-icon" viewBox="0 0 20 24" aria-hidden="true"><path d="M4 1h8l5 5v17H2V1h2m8 0v6h5M6 12h7m-7 4h7" /></svg> : <img src={attachment.data} alt="已选择的图片预览" />}
       <span title={attachment.name}>{attachment.name} · {isDocumentAttachment(attachment) ? documentSummary(attachment) : chatImageSize(attachment.size)}</span>
-      <button type="button" className="xixi-attachment-remove" disabled={disabled} onClick={onRemove} aria-label={isDocumentAttachment(attachment) ? '移除文档' : '移除图片'}>×</button>
-    </div>}
+      <button type="button" className="xixi-attachment-remove" disabled={disabled} onClick={() => onRemove(index)} aria-label={isDocumentAttachment(attachment) ? '移除文档' : '移除图片'}>×</button>
+    </div>)}
     {reading && <span role="status">{readingLabel}</span>}
-    {reading && <button type="button" className="xixi-text-button" onClick={onRemove}>取消</button>}
-    {attachment && isDocumentAttachment(attachment) && <small className="xixi-document-note">发送后交给当前模型读取{attachment.document.warnings.length ? ` · ${attachment.document.warnings.join('；')}` : ''}</small>}
+    {reading && <button type="button" className="xixi-text-button" onClick={onCancelReading}>取消</button>}
+    {document && <small className="xixi-document-note">发送后交给当前模型读取{document.document.warnings.length ? ` · ${document.document.warnings.join('；')}` : ''}</small>}
     {error && <p className="xixi-attachment-error" role="alert">{error}</p>}
   </div>
 }

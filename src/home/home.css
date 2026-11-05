@@ -13,6 +13,9 @@
 .home-workspace[data-page=home][data-string-covered=false] .home-launch { animation:home-content-return 360ms cubic-bezier(.16,.8,.25,1) backwards }
 .home-workspace[data-page=home][data-string-covered=false] .home-morph > .home-glass-surface { animation:home-task-tint-in 350ms cubic-bezier(.16,.8,.25,1) backwards }
 @keyframes home-content-return { from { opacity:0 } }
+/* A workbench handoff opens chat directly; the collapsed home labels never
+   belong to that transition, regardless of the camera's delayed progress. */
+.home-scene-ui :is(.home-current,.home-launch)[data-direct-chat=true] { visibility:hidden!important; opacity:0!important; animation:none!important }
 .home-workspace[data-motion=reduced] .home-scene-ui,
 .home-workspace[data-motion=reduced] .home-scene-ui > :is(.home-current,.home-morph) { transition:none }
 .home-workspace[data-motion=reduced] .home-scene-ui :is(.home-current,.home-launch,.home-glass-surface) { animation:none }

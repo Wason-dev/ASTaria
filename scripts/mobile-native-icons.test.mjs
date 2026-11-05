@@ -575,14 +575,14 @@ test('adaptive icons expose monochrome only on API 33+, with the brand backgroun
     'adaptive background matches the opaque master background')
 })
 
-test('system splash uses the brand vector and dark background, then restores DayNight.NoActionBar', () => {
+test('system launch keeps a dark background without displaying a second logo, then restores DayNight.NoActionBar', () => {
   for (const qualifier of ['values', 'values-v31']) {
     const source = text(RES + '/' + qualifier + '/styles.xml')
     const theme = child(xml(source), 'style').find((entry) => entry.attrs.name === 'AppTheme.NoActionBarLaunch')
     assert.equal(theme.attrs.parent, 'Theme.SplashScreen')
     for (const [name, value] of [
       ['windowSplashScreenBackground', '@color/astaria_launch_background'],
-      ['windowSplashScreenAnimatedIcon', '@drawable/astaria_splash_icon'],
+      ['windowSplashScreenAnimatedIcon', '@drawable/astaria_launch_empty'],
       ['postSplashScreenTheme', '@style/AppTheme.NoActionBar'],
     ]) assert.ok(source.includes('name="' + name + '">' + value + '</item>'))
     if (qualifier === 'values-v31') {
@@ -593,6 +593,10 @@ test('system splash uses the brand vector and dark background, then restores Day
   }
   const normal = child(xml(text(RES + '/values/styles.xml')), 'style').find((entry) => entry.attrs.name === 'AppTheme.NoActionBar')
   assert.equal(normal.attrs.parent, 'Theme.AppCompat.DayNight.NoActionBar')
+  const launch = xml(text(RES + '/drawable/astaria_launch_empty.xml'))
+  assert.equal(child(launch, 'solid')[0].attrs['android:color'], '@android:color/transparent')
+  const storyboard = text('mobile/ios/App/App/Base.lproj/LaunchScreen.storyboard')
+  assert.doesNotMatch(storyboard, /<imageView|image="Splash"/)
   const vector = xml(text(RES + '/drawable/astaria_splash_icon.xml'))
   assert.equal(vector.name, 'vector')
   assert.equal(vector.attrs['android:viewportWidth'], String(master.boxWidth))

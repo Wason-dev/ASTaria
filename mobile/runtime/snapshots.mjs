@@ -1,6 +1,6 @@
 import { sha256Hex } from '../../server/portable.mjs'
 
-export const MAX_MOBILE_DATABASE_BYTES = 64 * 1024 * 1024
+export const MAX_MOBILE_DATABASE_BYTES = 320 * 1024 * 1024
 export function checkedSnapshot(bytes, expectedHash) {
   if (!(bytes instanceof Uint8Array) || bytes.length < 100 || bytes.length > MAX_MOBILE_DATABASE_BYTES
     || new TextDecoder().decode(bytes.subarray(0, 16)) !== 'SQLite format 3\0'

@@ -10,7 +10,7 @@ export type LocalStatus = {
 }
 export type LocalModel = { id: string; label: string }
 export type ModelConnectionTest = { ok: boolean; toolCalling: boolean | null; message: string }
-export type DeviceRecommendation = { size: string; label: string; reason: string; fit: 'recommended' | 'lighter' | 'larger' }
+export type DeviceRecommendation = { size: string; label: string; reason: string; fit: 'recommended' | 'balanced' | 'lighter' | 'larger' }
 export type LocalDevice = {
   platform: string; arch: string; memoryGB: number; cpu: string; logicalCores: number; acceleration: string
   recommendedModel: string | null; recommendedContextTokens: number

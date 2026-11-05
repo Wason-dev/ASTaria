@@ -10,7 +10,7 @@ import { copyMacBundle } from './copy-mac-bundle.mjs'
 import { prepareDmgPresentation } from './dmg-presentation.mjs'
 import { discoverMacSigningTargets, refreshMacSigningManifest, validateMacSigningOptions, verifyMacSignature } from './macos-signing.mjs'
 
-const USAGE = 'node scripts/package-dmg.mjs --app /path/to/ASTaria.app --out /path/to/output --instructions /path/to/INSTALL.md [--signing-options /path/to/public-options.json] [--sign-manifest /private/update-ed25519.pem]'
+const USAGE = 'node scripts/package-dmg.mjs --app /path/to/ASTaria.app --out /path/to/output --instructions /path/to/install.txt [--signing-options /path/to/public-options.json] [--sign-manifest /private/update-ed25519.pem]'
 const VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/u
 function fail(message) { throw new Error(message) }
 function runTool(command, args) {
@@ -148,7 +148,9 @@ export async function packageDmg(args, { platform = process.platform, files = fs
     for (const name of names) if (await exists(join(out, name), files)) fail('Version output already exists; use a new version or output directory.')
     const instructionsBytes = await files.readFile(args.instructions)
     if (!instructionsBytes.length || instructionsBytes.length > 2 * 1024 * 1024) fail('Installation instructions must be nonempty UTF-8 text under 2 MiB.')
-    new TextDecoder('utf-8', { fatal: true }).decode(instructionsBytes)
+    const instructionsText = new TextDecoder('utf-8', { fatal: true }).decode(instructionsBytes)
+    if (/^\s{0,3}#{1,6}\s|^\s*```|^\s*\|.+\||\[[^\]\n]+\]\([^)\n]+\)/mu.test(instructionsText)) fail('DMG instructions must be plain text, not Markdown.')
+    if (options && /Developer ID 签名与 Apple 公证尚未完成/u.test(instructionsText)) fail('Signed DMG instructions contain obsolete signing status.')
     const plist = JSON.parse((await command('read-plist', '/usr/bin/plutil', ['-convert', 'json', '-o', '-', join(app, 'Contents', 'Info.plist')])).stdout)
     if (typeof plist.CFBundleExecutable !== 'string' || !/^[A-Za-z0-9 _.-]+$/u.test(plist.CFBundleExecutable)) fail('Unsupported app executable name.')
     stage = 'validate-build'

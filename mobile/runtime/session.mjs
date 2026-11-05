@@ -35,7 +35,7 @@ export async function createMobileSession({ SQL, storage, serviceOptions = {} })
       bytes = driver.exportSnapshot()
       if (bytes.byteLength > MAX_MOBILE_DATABASE_BYTES) {
         overCapacity = true
-        throw new ValidationError('本机数据超过 64 MiB 保存上限，本次操作未保存；已恢复之前的记录，仍可查看或导出', 413)
+        throw new ValidationError('本机数据超过 320 MiB 保存上限，本次操作未保存；已恢复之前的记录，仍可查看或导出', 413)
       }
       checkedSnapshot(bytes); nextHash = sha256Hex(bytes)
       if (nextHash === hash) { savedRevision = snapshotRevision; return }

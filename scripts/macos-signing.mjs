@@ -126,7 +126,7 @@ export function createMacSigningPlan(input) {
     { id: 'write-dmg-options', kind: 'integration', path: publicOptions, requires: 'Write plan.options as public JSON at this path; no passwords or private keys. The DMG command requires this exact app and output artifact.' },
     command('package-signed-dmg', process.execPath, [fileURLToPath(new URL('./package-dmg.mjs', import.meta.url)),
       '--app', options.app, '--out', path.dirname(options.artifact),
-      '--instructions', fileURLToPath(new URL('../INSTALL.md', import.meta.url)), '--signing-options', publicOptions],
+      '--instructions', fileURLToPath(new URL('../install.txt', import.meta.url)), '--signing-options', publicOptions],
     { network: true, producesStatus: 'developer-id', notarized: false }), // codesign's secure timestamp can use Apple's service.
     submit('submit-dmg', options.artifact),
     command('staple-dmg', '/usr/bin/xcrun', ['stapler', 'staple', options.artifact]),

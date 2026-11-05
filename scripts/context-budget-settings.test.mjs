@@ -79,7 +79,7 @@ test('disabled budget passes a long current thinking/tool chain intact and skips
   assert.equal(requests[1].messages.find(message => message.tool_call_id === tool.id).content, stored.content)
 })
 
-for (const mode of ['auto', 'custom', 'off']) test(`${mode}: more than 160 short messages retain the first turn without a summary request`, async t => {
+for (const mode of ['auto', 'custom', 'off']) test(`${mode}: long history is retained without a summary request or fixed reply token cap`, async t => {
   const db = createDatabase(':memory:'); t.after(() => db.close())
   saveModelSettings(db, { ...getModelSettings(db), contextBudget: { mode, maxUnits: 900000 } })
   for (let n = 0; n < 110; n++) {
@@ -95,7 +95,7 @@ for (const mode of ['auto', 'custom', 'off']) test(`${mode}: more than 160 short
   assert.ok(requests[0].messages.some(message => message.content === '历史问题 0'))
   assert.ok(requests[0].messages.some(message => message.content === '历史回答 109'))
   assert.equal(db.getSummary('budget-test'), null)
-  assert.equal(requests[0].max_tokens, 1800)
+  assert.equal(requests[0].max_tokens, undefined)
 })
 
 test('DeepSeek automatic summary starts under genuine 800K history pressure and preserves original records', async t => {
@@ -116,5 +116,5 @@ test('DeepSeek automatic summary starts under genuine 800K history pressure and 
   assert.ok(db.getSummary('budget-test').throughSeq > 0)
   assert.equal(db.listMessages('budget-test', { limit: 1000 }).filter(m => m.reasoningContent?.length === 130000).length, 20)
   assert.ok(contextUnits(requests[1].messages) + contextUnits(requests[1].tools) < 900000)
-  assert.equal(requests[1].max_tokens, 1800)
+  assert.equal(requests[1].max_tokens, undefined)
 })

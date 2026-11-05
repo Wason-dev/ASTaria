@@ -311,3 +311,14 @@ test('签名计划使用实际 DMG 命令，输出仍未公证，staple 后才�
   assert.match(plan.later.at(-1).requires, /after final stapling/u)
   assert.ok(!JSON.stringify(reviewMacSigningPlan(plan)).includes(fake.options.keychainProfile))
 })
+
+ test('安装说明拒绝 Markdown 与过期签名状态，纯文本原样进入镜像', async () => {
+ for (const text of ['# Installation\n', '| platform | status |\n', '```sh\ncommand\n```', '[guide](INSTALL.md)', 'Developer ID 签名与 Apple 公证尚未完成']) {
+ const fake=fixture(); fake.put(fake.args.instructions,text);
+ await assert.rejects(packageDmg(fake.args,fake.dependencies));
+ assert.equal(created(fake).length,0);
+ }
+ const fake=fixture(); const text='ASTaria 安装说明\n\n本版 App 已完成 Developer ID 签名与 Apple 公证。\n';
+ fake.put(fake.args.instructions,text); await packageDmg(fake.args,fake.dependencies);
+ assert.equal(fake.nodes.get('/release/output/install.txt').bytes.toString(),text);
+});

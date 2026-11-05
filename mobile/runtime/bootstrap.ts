@@ -2,7 +2,7 @@ import { Capacitor } from '@capacitor/core'
 import { App } from '@capacitor/app'
 import { nativeSnapshots } from './nativeSnapshots'
 import { nativeSecrets } from './secrets'
-import { nativeRequest } from './network'
+import { nativeStreamRequest } from './nativeNetworkStream'
 import { createCapacitorSourceExecutor } from './webFetch'
 import type { MobileSourceRequest } from './webFetch'
 import { createMobileReminders } from './reminders'
@@ -17,7 +17,7 @@ import { mobileTransport } from './transport.mjs'
 import { mobilePlatformRequests } from './platformApi.mjs'
 
 type Pending = { resolve: (value: unknown) => void; reject: (reason: Error) => void; onEvent?: (value: unknown) => void; cleanup: () => void }
-type Reply = { id: string; kind: 'bridge' | 'event' | 'result' | 'error'; operation?: string; input?: unknown; event?: unknown; result?: unknown; error?: string; status?: number }
+type Reply = { id: string; kind: 'bridge' | 'network-cancel' | 'event' | 'result' | 'error'; operation?: string; input?: unknown; event?: unknown; result?: unknown; error?: string; status?: number }
 export async function startMobileRuntime() {
   if (Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'ios') {
     // Native WKWebView ignores this limit for user pinch gestures. It prevents
@@ -28,6 +28,7 @@ export async function startMobileRuntime() {
   const worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module', name: 'astaria-local-data' })
   const pending = new Map<string, Pending>(), storage = nativeSnapshots(), secrets = nativeSecrets()
   const sourceRequest = createCapacitorSourceExecutor()
+  const networkRequests = new Map<string, AbortController>()
   let failed = false
   const call = (kind: string, path?: string, input?: unknown, options: { onEvent?: (value: unknown) => void; headers?: Record<string, string>; signal?: AbortSignal } = {}): Promise<unknown> => new Promise((resolve, reject) => {
     if (failed) { reject(new Error('本机数据服务已停止，请重启 ASTaria')); return }
@@ -46,16 +47,23 @@ export async function startMobileRuntime() {
       case 'secrets.read': return secrets.read()
       case 'secrets.write': if (typeof message.input !== 'string') throw new Error('密钥内容不正确'); return secrets.write(message.input)
       case 'secrets.remove': return secrets.remove()
-      case 'network.request': return nativeRequest(message.input as Parameters<typeof nativeRequest>[0])
+      case 'network.request': {
+        const controller = new AbortController(); networkRequests.set(message.id, controller)
+        try { await nativeStreamRequest(message.input as Parameters<typeof nativeStreamRequest>[0], event => {
+          worker.postMessage({ kind: 'network-event', id: message.id, event })
+        }, controller.signal) } finally { networkRequests.delete(message.id) }
+        return undefined
+      }
       case 'network.source': return sourceRequest(message.input as MobileSourceRequest, { signal: new AbortController().signal })
       default: throw new Error('找不到这个设备接口')
     }
   }
   worker.onmessage = async (event: MessageEvent<Reply>) => {
     const message = event.data
+    if (message.kind === 'network-cancel') { networkRequests.get(message.id)?.abort(); return }
     if (message.kind === 'bridge') {
       try { const result = await bridge(message); worker.postMessage({ kind: 'bridge-result', id: message.id, result }) }
-      catch (reason) { worker.postMessage({ kind: 'bridge-result', id: message.id, error: reason instanceof Error ? reason.message : '设备接口暂不可用' }) }
+      catch (reason) { worker.postMessage({ kind: message.operation === 'network.request' ? 'network-error' : 'bridge-result', id: message.id, error: reason instanceof Error ? reason.message : '设备接口暂不可用' }) }
       return
     }
     const action = pending.get(message.id); if (!action) return
@@ -66,6 +74,8 @@ export async function startMobileRuntime() {
   }
   worker.onerror = () => {
     failed = true
+    for (const controller of networkRequests.values()) controller.abort()
+    networkRequests.clear()
     for (const action of pending.values()) { action.cleanup(); action.reject(new Error('本机数据服务已停止，已保存数据保留，请重启 ASTaria')) }
     pending.clear()
   }

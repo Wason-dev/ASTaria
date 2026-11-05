@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Retain the system launch window without a second app-logo presentation. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <size android:width="1dp" android:height="1dp"/>
+    <solid android:color="@android:color/transparent"/>
+</shape>

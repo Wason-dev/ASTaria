@@ -1,4 +1,3 @@
-import { publicExecutionIssue } from './executionIssue'
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ComponentProps, ReactNode } from 'react'
 import type { XixiConversation, XixiContext } from './useXixiConversation'
@@ -187,7 +186,7 @@ export function ConversationLog({ chat, active, onSettings, context, onSent, onR
     {children}
     {!chat.loading && !chat.status?.configured && <p className="xixi-status"><button className="xixi-text-button" type="button" onClick={onSettings}>连接模型</button><span>在设置里选择 API 或本地模型</span></p>}
       {chat.sending && stream && <article className="xixi-message xixi-stream" data-role="assistant" aria-live="off" data-round={stream.round}>
-      <span>析熙 <small>生成中</small></span>
+      <span>析熙</span>
       {(stream.phase === 'thinking' || stream.reasoningContent) && <Reasoning key={stream.requestId} expanded={expandedReasoning[stream.requestId] ?? false} onExpandedChange={expanded => setReasoningExpanded(stream.requestId, expanded)} content={stream.reasoningContent} rounds={stream.reasoningRounds} currentRound={stream.round} streaming={stream.phase === 'thinking'} live />}
       {stream?.content && <MessageMarkdown content={stream.content} />}
       {stream.sources && <Sources sources={stream.sources} />}
@@ -293,9 +292,8 @@ const SavedMessage = memo(function SavedMessage({ row, conversationId, receiptDa
       {entry.question && !entry.retractedAt && <div className="xixi-quick-options" role="group" aria-label="选择回答，也可以在下方输入">
         {entry.question.options.map(option => <button type="button" key={option} disabled={questionDisabled} onClick={() => void actions.answer(option)}>{option}</button>)}
       </div>}
-      {!entry.retractedAt && entry.executionNotice && <div className="xixi-execution-notice" role="status" aria-label="执行状态">
-        {entry.executionNotice.replyUnavailable && <p>回复生成中断，已保存的操作见下方回执。</p>}
-        {entry.executionNotice.issues.length > 0 && <><strong>尚未完成</strong><ul>{entry.executionNotice.issues.map(issue => <li key={issue}>{publicExecutionIssue(issue)}</li>)}</ul></>}
+      {!entry.retractedAt && entry.executionNotice?.replyUnavailable && <div className="xixi-execution-notice" role="status" aria-label="执行状态">
+        <p>回复生成中断，已保存的操作见下方回执。</p>
       </div>}
       {receiptEntries(receipts).map(entry => entry.kind === 'operation' ? <Receipt key={entry.id} operation={entry.operation} receiptDay={receiptDay} busy={busy} undoing={undoing === entry.id} disabled={receiptDisabled} actions={actions} /> : <CollectionReceipt key={entry.id} entry={entry} receiptDay={receiptDay} busy={busy} undoing={undoing} disabled={receiptDisabled} actions={actions} />)}
       {companionActions.map(action => <div className="xixi-receipt" key={action.id}><strong>{action.label}</strong><button type="button" className="xixi-text-button" onClick={() => window.dispatchEvent(new CustomEvent('astaria-open-companion', { detail: { tab: action.kind === 'wish' || action.kind === 'goal' ? 'wishes' : 'scenarios', targetId: action.targetId } }))}>查看 ↗</button></div>)}
@@ -398,9 +396,9 @@ function Reasoning({ content = '', rounds, currentRound, expanded, onExpandedCha
     <div className="xixi-reasoning-header">
       <button type="button" className="xixi-reasoning-toggle" aria-expanded={expanded} aria-controls={id} onClick={() => onExpandedChange(!expanded)}>
         <svg viewBox="0 0 12 12" aria-hidden="true"><path d="m4 2 4 4-4 4" /></svg>
-        <span>{streaming ? '思考中' : interrupted ? '思考过程 · 回复中断' : '思考过程'}</span>
+        <span>思考过程</span>
       </button>
-      <CopyReasoning content={visibleContent} requestId={live ? undefined : requestId} conversationId={conversationId} label={live ? interrupted ? '复制已接收思考' : '复制本次全部思考' : '复制完整思考'} />
+      {!streaming && <CopyReasoning content={visibleContent} requestId={live ? undefined : requestId} conversationId={conversationId} label="复制完整思考" />}
     </div>
     <div className="xixi-reasoning-collapse" id={id} inert={!expanded} aria-hidden={!expanded}>
       <div><div ref={scroll} className="xixi-reasoning-content" tabIndex={expanded ? 0 : -1} role="region" aria-label="模型提供的思考过程" onScroll={event => {

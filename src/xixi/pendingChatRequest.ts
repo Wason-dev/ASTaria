@@ -1,5 +1,6 @@
 import type { ChatAttachment } from './types'
 import { projectDocumentAttachment } from './documentAttachment.ts'
+import { chatAttachmentBatchError } from './chatAttachmentLimits.ts'
 
 export type PendingChatContext = { page: 'home' | 'workbench' | 'calendar' | 'timetable'; taskId?: string; wishId?: string; freeTimeGoalId?: string; date?: string; timezone: string }
 export type PendingChatRequest = { requestId: string; conversationId: string; text: string; attachments?: ChatAttachment[]; context: PendingChatContext; createdAt?: string; seq?: number }
@@ -43,13 +44,16 @@ export function requestRecord(value: unknown): PendingChatRequest {
     clean.seq = value.seq as number
   }
   if (value.attachments !== undefined) {
-    if (!Array.isArray(value.attachments) || value.attachments.length > 1) throw invalid()
+    if (!Array.isArray(value.attachments)) throw invalid()
     clean.attachments = value.attachments.map(item => {
       if (object(item) && item.kind === 'document') return projectDocumentAttachment(item)
       if (object(item) && item.kind !== undefined && item.kind !== 'image') throw invalid()
       if (!object(item) || typeof item.name !== 'string' || typeof item.mime !== 'string' || !['image/png', 'image/jpeg', 'image/webp'].includes(item.mime) || typeof item.data !== 'string' || !Number.isSafeInteger(item.size) || (item.size as number) < 1) throw invalid()
       return { ...(item.kind === 'image' ? { kind: 'image' as const } : {}), name: item.name, mime: item.mime as 'image/png' | 'image/jpeg' | 'image/webp', size: item.size as number, data: item.data }
     })
+    // Retry recovery also passes through this projection; the shared composer
+    // composition rules must hold for any message the app can still resend.
+    if (chatAttachmentBatchError(clean.attachments.map(item => ({ kind: item.kind === 'document' ? 'document' : 'image', size: item.size })))) throw invalid()
   }
   return clean
 }

@@ -156,7 +156,7 @@ test('mobile headers, rounded highlights, real hits and retained transitions', {
       await hit('[aria-label="打开日程菜单"]');await wait("!!document.querySelector('.m-calendar-sheet[open]')")
       await delay(220)
       const modal=await geometry(`${width}-${theme}-${glass}-menu`,['.m-calendar-sheet','.m-calendar-sheet-heading','.m-calendar-menu'])
-      assert.ok(Math.abs(modal[0].rect.width-Math.min(560,width-24))<1)
+      assert.ok(Math.abs(modal[0].rect.width-Math.min(360,width-48))<1)
       assert.ok(modal[0].rect.height<450,'Menu is sized to its content')
       const style=await evaluate("(()=>{const d=document.querySelector('.m-calendar-sheet'),h=d.querySelector('h2'),b=d.querySelector('.m-calendar-menu button'),s=d.querySelector('.home-glass-surface'),back=d.querySelector('.home-glass-backdrop');return {radius:getComputedStyle(d).borderRadius,background:getComputedStyle(d).backgroundColor,heading:getComputedStyle(h).fontSize,weight:getComputedStyle(h).fontWeight,body:getComputedStyle(b).fontSize,rowHeight:b.getBoundingClientRect().height,rowRadius:getComputedStyle(b).borderRadius,theme:d.dataset.theme,glass:d.dataset.glass,filter:getComputedStyle(back).backdropFilter,hasGlass:!!s}})()")
       assert.equal(style.radius,'22px');assert.equal(style.background,'rgba(0, 0, 0, 0)');assert.equal(style.heading,'20px');assert.equal(style.weight,'400');assert.equal(style.body,'13px');assert.ok(style.rowHeight>=44);assert.equal(style.rowRadius,'12px');assert.equal(style.theme,theme);assert.equal(style.glass,glass);assert.ok(style.hasGlass)

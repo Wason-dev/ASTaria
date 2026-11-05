@@ -4,7 +4,7 @@ export async function readCompletionStream(response, { maxBytes, onDelta, onProg
   const reader = response.body.getReader(), decoder = new TextDecoder()
   const message = { role: 'assistant', content: '' }, calls = new Map()
   let pending = '', data = [], bytes = 0, ended = false, finishReason = null, usage
-  let publishedContent = 0, protocolText = false
+  let rawContent = '', rawOffset = 0, thinkingMarkup = false, protocolText = false
   let lastProgress = 0, hasOutput = false
   const snapshot = () => ({ choices: [{ index: 0, message: { ...message,
     ...(calls.size ? { tool_calls: [...calls.values()] } : {}) }, finish_reason: finishReason }], ...(usage ? { usage } : {}) })
@@ -13,19 +13,64 @@ export async function readCompletionStream(response, { maxBytes, onDelta, onProg
     lastProgress = Date.now()
     try { onProgress(snapshot()) } catch { /* Optional telemetry cannot interrupt decoding. */ }
   }
-  const emitContent = (final = false) => {
-    const content = message.content
-    if (/(?:DSML|<\|(?:tool|function)|<｜(?:tool|function))/iu.test(content)) protocolText = true
-    if (protocolText) return
-    // Hold an unfinished markup prefix across chunks so textual tool protocols
-    // cannot flash into the chat before the ordinary protocol validator runs.
-    const lastOpen = content.lastIndexOf('<'), lastClose = content.lastIndexOf('>')
-    const safeEnd = !final && lastOpen > lastClose ? lastOpen : content.length
-    if (safeEnd > publishedContent) {
-      onDelta?.({ type: 'content', delta: content.slice(publishedContent, safeEnd) })
-      publishedContent = safeEnd
-    }
+  const emitVisible = value => {
+    if (!value) return
+    message.content += value
+    if (/(?:DSML|<\|(?:tool|function)|<｜(?:tool|function))/iu.test(message.content)) protocolText = true
+    if (!protocolText) onDelta?.({ type: 'content', delta: value })
   }
+  const emitReasoning = value => {
+    if (!value) return
+    message.reasoning_content = (message.reasoning_content ?? '') + value
+    onDelta?.({ type: 'reasoning', delta: value })
+  }
+  const tagPrefix = (value, tags) => tags.some(tag => tag.startsWith(value.toLowerCase()))
+  // Qwen/Ollama commonly places thinking in <think>...</think> inside the
+  // ordinary content stream. Keep the tags private and expose their body via
+  // the same reasoning channel used by DeepSeek-compatible providers.
+  const consumeContent = (delta, final = false) => {
+    rawContent += delta
+    const openTags = ['<think>', '<thinking>'], closeTags = ['</think>', '</thinking>']
+    let cursor = rawOffset
+    while (cursor < rawContent.length) {
+      if (thinkingMarkup) {
+        const lower = rawContent.toLowerCase()
+        const matches = closeTags.map(tag => lower.indexOf(tag, cursor)).filter(index => index >= 0)
+        const close = matches.length ? Math.min(...matches) : -1
+        if (close < 0) {
+          const suffix = rawContent.slice(cursor)
+          const possibleTag = suffix.slice(Math.max(0, suffix.lastIndexOf('<')))
+          const safeEnd = final || !tagPrefix(possibleTag, closeTags)
+            ? rawContent.length : rawContent.length - Math.min(9, suffix.length)
+          if (safeEnd > cursor) emitReasoning(rawContent.slice(cursor, safeEnd))
+          rawOffset = safeEnd
+          return
+        }
+        emitReasoning(rawContent.slice(cursor, close))
+        cursor = close + closeTags.find(tag => lower.startsWith(tag, close)).length
+        thinkingMarkup = false
+        continue
+      }
+      const lower = rawContent.toLowerCase()
+      const matches = openTags.map(tag => lower.indexOf(tag, cursor)).filter(index => index >= 0)
+      const open = matches.length ? Math.min(...matches) : -1
+      if (open >= 0) {
+        emitVisible(rawContent.slice(cursor, open))
+        cursor = open + openTags.find(tag => lower.startsWith(tag, open)).length
+        thinkingMarkup = true
+        continue
+      }
+      if (final) { emitVisible(rawContent.slice(cursor)); rawOffset = rawContent.length; return }
+      const lastOpen = rawContent.lastIndexOf('<')
+      const suffix = lastOpen >= cursor ? rawContent.slice(lastOpen) : ''
+      const safeEnd = lastOpen >= cursor && tagPrefix(suffix, openTags) ? lastOpen : rawContent.length
+      if (safeEnd > cursor) emitVisible(rawContent.slice(cursor, safeEnd))
+      rawOffset = safeEnd
+      return
+    }
+    rawOffset = cursor
+  }
+  const emitContent = (final = false) => consumeContent('', final)
   const event = () => {
     if (!data.length) return
     const raw = data.join('\n'); data = []
@@ -37,16 +82,16 @@ export async function readCompletionStream(response, { maxBytes, onDelta, onProg
     const choice = chunk.choices?.find(item => item.index === 0 || item.index === undefined)
     if (!choice) { if (chunk.usage) progress(true); return }
     const delta = choice.delta ?? {}
-    if (delta.reasoning_content || delta.content || delta.tool_calls?.length) hasOutput = true
+    const reasoning = typeof delta.reasoning_content === 'string' ? delta.reasoning_content
+      : typeof delta.reasoning === 'string' ? delta.reasoning
+        : typeof delta.thinking === 'string' ? delta.thinking : ''
+    if (reasoning || delta.content || delta.tool_calls?.length) hasOutput = true
     // A terminal reason closes this choice. In particular, a later chunk must
     // never upgrade a truncated `length` result into executable `tool_calls`.
     // Usage-only frames (with no choice) remain valid after termination.
     if (finishReason && (Object.keys(delta).length || choice.finish_reason)) throw new Error('AFTER_CHOICE_FINISH')
-    if (typeof delta.reasoning_content === 'string') {
-      message.reasoning_content = (message.reasoning_content ?? '') + delta.reasoning_content
-      onDelta?.({ type: 'reasoning', delta: delta.reasoning_content })
-    }
-    if (typeof delta.content === 'string') { message.content += delta.content; emitContent() }
+    if (reasoning) emitReasoning(reasoning)
+    if (typeof delta.content === 'string') consumeContent(delta.content)
     for (const part of delta.tool_calls ?? []) {
       if (!Number.isInteger(part.index) || part.index < 0 || part.index > 63) throw new Error('INVALID_TOOL_INDEX')
       const call = calls.get(part.index) ?? { id: '', type: 'function', function: { name: '', arguments: '' } }
@@ -90,4 +135,19 @@ export async function readCompletionStream(response, { maxBytes, onDelta, onProg
     if (finishReason === 'stop' && !calls.size) emitContent(true)
     return { choices: [{ index: 0, message, finish_reason: finishReason }], ...(usage ? { usage } : {}) }
   } finally { progress(true); await reader.cancel().catch(() => {}) }
+}
+
+/** Normalize non-streaming local responses and provider-specific reasoning keys. */
+export function normalizeReasoningMessage(message) {
+  if (!message || typeof message !== 'object') return message
+  const next = { ...message }
+  const aliases = [message.reasoning_content, message.reasoning, message.thinking].filter(value => typeof value === 'string' && value)
+  let content = typeof message.content === 'string' ? message.content : ''
+  let embedded = ''
+  content = content.replace(/<(?:think|thinking)>([\s\S]*?)(?:<\/(?:think|thinking)>|$)/giu, (_match, value) => { embedded += value; return '' })
+  if (aliases.length || embedded) next.reasoning_content = [...aliases, embedded].join('')
+  if (typeof message.content === 'string') next.content = content
+  delete next.reasoning
+  delete next.thinking
+  return next
 }

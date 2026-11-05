@@ -53,6 +53,7 @@ mobile/ios/DerivedData/
 *.p12
 *.jks
 *.keystore
+**/android-release.properties
 
 # Optional 4K video pack remains local until a separate resource publication.
 /media-assets/

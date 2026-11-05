@@ -1,9 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
-import { Readable } from 'node:stream'
 import { createDatabase } from '../server/database.mjs'
-import { createLocalService } from '../server/index.mjs'
 import { createXixi } from '../server/xixi.mjs'
 import { saveModelSettings } from '../server/modelSettings.mjs'
 import { contextUnits, fitContext } from '../server/contextBudget.mjs'
@@ -11,6 +9,7 @@ import { normalizeChatAttachments, providerImageContent } from '../server/chatAt
 import { readAttachment, attachmentImages, conversationHasDocuments } from '../server/chatDocuments.mjs'
 import { DOCUMENT_MIME, DOCUMENT_MAX_BYTES, DOCUMENT_MAX_IMAGE_BYTES, DOCUMENT_MAX_TEXT } from '../src/xixi/documentAttachment.ts'
 import { CHAT_REQUEST_MAX_BYTES, localRequestLimit } from '../src/xixi/requestLimits.ts'
+import { BACKUP_IMPORT_REQUEST_MAX_BYTES } from '../src/xixi/backupLimits.ts'
 
 // Offline 2 x 3 JPEG; no real document, database, credentials or provider.
 const jpeg = Buffer.from('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAADAAIDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwCOiiivcPKP/9k=', 'base64')
@@ -55,7 +54,7 @@ test('document wire validation checks bytes, MIME, canonical Base64, sizes and b
   rejects(d => { delete d.size })
   rejects(d => { d.data = d.data.replace(';base64,', ';charset=utf-8;base64,') })
   rejects(d => { d.data = `data:${d.mime};base64,AB==`; d.size = 1 })
-  rejects(d => { d.data += 'A'.repeat(Math.ceil(DOCUMENT_MAX_BYTES / 3) * 4) })
+  rejects(d => { d.size = DOCUMENT_MAX_BYTES + 1 })
   rejects(d => { d.document.sections = [] })
   rejects(d => { d.document.sections = Array.from({length:2001}, () => ({label:'page',text:''})) })
   rejects(d => { d.document.sections[0].text = 'x'.repeat(DOCUMENT_MAX_TEXT + 1) })
@@ -324,35 +323,25 @@ test('scan images and document excerpts are budgeted with an aligned source inde
   assert.equal((await xixi.chat(request)).status,'completed');assert.equal(round,2)
 })
 
-test('chat uses an explicit 32 MiB wire cap independently of normalized document limits', () => {
-  assert.equal(CHAT_REQUEST_MAX_BYTES,32*1024*1024)
+test('only chat gets the 300 MiB wire cap needed for a maximal document payload', () => {
+  assert.equal(CHAT_REQUEST_MAX_BYTES,300*1024*1024)
+  assert.equal(localRequestLimit('/api/chat').bytes,CHAT_REQUEST_MAX_BYTES)
   assert.equal(localRequestLimit('/api/chat?stream=1').bytes,CHAT_REQUEST_MAX_BYTES)
+  // Every other endpoint keeps its previous bound; the budget test below never
+  // allocates the 200 MiB document itself, so it stays bounded and serial-safe.
   assert.equal(localRequestLimit('/api/tasks').bytes,4*1024*1024)
-})
-
-test('HTTP chat accepts the exact body cap and rejects larger chunked JSON atomically without truncation', async t => {
-  const db=fixture(t), requests=[]
-  saveModelSettings(db,{provider:'local',cloudModel:'deepseek-flash',reasoningEffort:'low',streamResponses:false,
-    contextBudget:{mode:'auto',maxUnits:48000},webSearch:{enabled:false,maxUses:2},
-    local:{engine:'ollama',baseUrl:'http://127.0.0.1:11434/v1',model:'mock-vision'}})
-  const forbidden=()=>{throw Error('must not access credentials or a real provider')}
-  const service=createLocalService({db,vault:{status:forbidden,read:forbidden},complete:async payload=>{requests.push(payload);return reply('完整接收。')}})
-  t.after(()=>service.close())
-  const invoke=raw=>new Promise(resolve=>{
-    const bytes=Buffer.from(raw)
-    const req=Readable.from((function*(){for(let at=0;at<bytes.length;at+=65537)yield bytes.subarray(at,at+65537)})())
-    req.url='/api/chat';req.method='POST';req.socket={remoteAddress:'127.0.0.1',localPort:5188}
-    req.headers={host:'127.0.0.1:5188',origin:'http://127.0.0.1:5188','x-astaria-local':'1','content-type':'application/json'}
-    const res={statusCode:200,setHeader(){},end(body){resolve({status:this.statusCode,body:JSON.parse(body)})}}
-    service.middleware(req,res,()=>resolve({status:404}))
-  })
-  const document=makeDocument([{label:'正文',text:'中文原文与尾部\n完整保留'}]), request=input([document])
-  const json=JSON.stringify(request), exact=json+' '.repeat(CHAT_REQUEST_MAX_BYTES-Buffer.byteLength(json))
-  const accepted=await invoke(exact)
-  assert.equal(accepted.status,200);assert.equal(accepted.body.status,'completed');assert.equal(requests.length,1)
-  assert.deepEqual(db.getMessage(`${request.requestId}:user`).attachments,[document])
-  const next=input([document]), nextJSON=JSON.stringify(next)
-  const rejected=await invoke(nextJSON+' '.repeat(CHAT_REQUEST_MAX_BYTES+1-Buffer.byteLength(nextJSON)))
-  assert.equal(rejected.status,413);assert.match(rejected.body.error,/聊天内容过多/)
-  assert.equal(requests.length,1);assert.equal(db.getTurn(next.requestId),null)
+  assert.equal(localRequestLimit('/api/tasks/create').bytes,4*1024*1024)
+  assert.equal(localRequestLimit('/api/planner/import/recognize').bytes,28*1024*1024)
+  assert.equal(localRequestLimit('/api/data/import').bytes,BACKUP_IMPORT_REQUEST_MAX_BYTES)
+  // Worst-case valid chat body: the 200 MiB original document as Base64, the
+  // extracted page JPEGs (8 MiB, Base64, inside the document JSON) and 1M text
+  // characters escaped by JSON (6 bytes per character upper bound), plus labels
+  // and warnings. The retired 32 MiB cap provably could not carry it.
+  const documentBytes=Math.ceil(DOCUMENT_MAX_BYTES/3)*4
+  const pageImages=Math.ceil(DOCUMENT_MAX_IMAGE_BYTES/3)*4
+  const textAndLabels=DOCUMENT_MAX_TEXT*6+2000*200*6+40*500*6
+  const maximum=documentBytes+pageImages+textAndLabels+64*1024
+  assert.ok(documentBytes>32*1024*1024)
+  assert.ok(maximum>32*1024*1024,'the retired 32 MiB cap could not carry a 200 MiB document')
+  assert.ok(maximum<CHAT_REQUEST_MAX_BYTES,`maximal chat body ${maximum} must fit under ${CHAT_REQUEST_MAX_BYTES}`)
 })

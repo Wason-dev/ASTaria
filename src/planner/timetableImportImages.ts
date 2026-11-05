@@ -1,3 +1,4 @@
+import { CHAT_IMAGE_MAX_BASE64_LENGTH } from '../xixi/chatImagePolicy.ts'
 import type { ChatAttachment } from '../xixi/types'
 import { readChatImage } from '../xixi/chatAttachments.ts'
 import { assertChatImageDimensions, inspectChatImage } from '../xixi/chatImagePolicy.ts'
@@ -182,7 +183,7 @@ export async function prepareTimetableImages(original: ChatAttachment, options: 
   const cancel = () => { if (options.signal?.aborted) throw new DOMException('已取消图片整理', 'AbortError') }
   cancel()
   const prefix = `data:${original.mime};base64,`
-  if (!original.data.startsWith(prefix) || original.data.length > prefix.length + Math.ceil(10 * 1024 * 1024 / 3) * 4) throw new Error('原图附件无效或过大')
+  if (!original.data.startsWith(prefix) || original.data.length > prefix.length + CHAT_IMAGE_MAX_BASE64_LENGTH) throw new Error('原图附件无效或过大')
   const encoded = original.data.slice(prefix.length)
   if (encoded.length % 4 || !/^[A-Za-z0-9+/]*={0,2}$/u.test(encoded)) throw new Error('原图附件无效')
   const binary = atob(encoded)

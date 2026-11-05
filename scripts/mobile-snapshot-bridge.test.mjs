@@ -60,7 +60,7 @@ test('lookup encoder matches Buffer for random bytes, offset views and all paddi
   }
 })
 
-test('codec accepts exactly 64 MiB and rejects encoded and decoded lengths above the limit', () => {
+test('codec accepts exactly 320 MiB and rejects encoded and decoded lengths above the limit', () => {
   const bytes = snapshot(MAX_MOBILE_DATABASE_BYTES)
   const base64 = encodeSnapshot(bytes)
   assert.equal(base64.length, MAX_SNAPSHOT_BASE64_LENGTH)

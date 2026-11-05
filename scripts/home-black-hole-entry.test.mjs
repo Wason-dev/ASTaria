@@ -37,3 +37,16 @@ test('homepage click target follows the rendered horizon in desktop, portrait, a
     assert.ok(geometry.radius < geometry.shadowRadius * 1.05, 'do not capture the surrounding sky')
   }
 })
+
+test('native safe areas translate the full-scene shadow without rescaling it in realtime or media modes', () => {
+  const base = { zoom: .7, roll: 18, inclination: 83, centerX: 1.44, centerY: .51 }
+  for (const [width, height, x, y] of [[430, 932, 0, 59], [932, 430, 59, 0], [834, 1194, 0, 24]]) {
+    for (const camera of [base, { ...base, presentation: { width, height, cx: width * .77, cy: height * .44, unit: height * .7 / 13.8 } }]) {
+      const screen = blackHoleEntryGeometry(camera, width, height)
+      const local = blackHoleEntryGeometry(camera, width, height, { x, y })
+      assert.equal(local.cx + x, screen.cx)
+      assert.equal(local.cy + y, screen.cy)
+      assert.equal(local.radius, screen.radius)
+    }
+  }
+})

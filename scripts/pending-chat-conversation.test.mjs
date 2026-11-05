@@ -783,3 +783,26 @@ for (const defect of ['missing', 'wrong-request', 'wrong-conversation', 'missing
   assert.ok(f.render().error)
   assert.deepEqual(f.store.ids(), [])
 })
+
+test('empty multi-attachment drafts still reconcile after the composer remounts', async t => {
+  const f = await fixture(t, { draft: '回到事项后清除已发送草稿', attachment: [] })
+  f.storage.set(f.composer.key, f.composer.text)
+  const complete = f.captureCompletion()
+  f.hideComposer()
+  f.composer.attachment = []
+  f.showComposer()
+  complete()
+  assert.equal(f.composer.text, '')
+  assert.equal(f.composer.clears, 1)
+})
+
+test('adding a second image prevents an older reply clearing the new multi-image draft', async t => {
+  const f = await fixture(t, { draft: '照片', attachment: [attachment] })
+  const complete = f.captureCompletion()
+  f.composer.attachment = [attachment, { ...attachment, name: '另一张照片.png' }]
+  f.composer.revision++
+  f.render(); complete()
+  assert.equal(f.composer.attachment.length, 2)
+  assert.equal(f.composer.text, '照片')
+  assert.equal(f.composer.clears, 0)
+})

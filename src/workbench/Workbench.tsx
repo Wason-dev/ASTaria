@@ -481,11 +481,11 @@ function XixiContext({ task, now, active, preview, appearance, chat, onSettings,
   const [draft, setDraft] = useState(() => { try { return sessionStorage.getItem(`astaria-xixi-${key}`) ?? '' } catch { return '' } })
   const [warning, setWarning] = useState('')
   const image = useChatAttachment(preview || chat.busy || chat.loading)
-  const { attachment, setAttachment } = image
+  const { attachments, setAttachments, removeAttachment, cancelReading } = image
   useChatImageDropTarget(active && !preview, files => { draftRevision.current += 1; void image.selectFiles(files) })
   const draftRevision = useRef(0)
-  const captureDraftCompletion = useChatDraftCompletion(`astaria-xixi-${key}`, draft, attachment, draftRevision, () => {
-    setDraft(''); setAttachment(null)
+  const captureDraftCompletion = useChatDraftCompletion(`astaria-xixi-${key}`, draft, attachments, draftRevision, () => {
+    setDraft(''); setAttachments([])
   })
   const composeForm = useRef<HTMLFormElement>(null)
   useEffect(() => {
@@ -505,14 +505,14 @@ function XixiContext({ task, now, active, preview, appearance, chat, onSettings,
     catch { setWarning('草稿暂未保存，离开前请复制') }
   }, [key, draft])
   const send = async () => {
-    if (preview || chat.busy || chat.loading || image.isReading() || (!draft.trim() && !attachment)) return
+    if (preview || chat.busy || chat.loading || image.isReading() || (!draft.trim() && !attachments.length)) return
     const sent = draft
-    await chat.send(sent, { page: 'workbench', taskId: task.id, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone }, attachment ? [attachment] : undefined, undefined, captureDraftCompletion())
+    await chat.send(sent, { page: 'workbench', taskId: task.id, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone }, attachments.length ? attachments : undefined, undefined, captureDraftCompletion())
   }
-  const restoreDraft = (text: string, attachments?: ChatAttachment[]) => {
+  const restoreDraft = (text: string, restored?: ChatAttachment[]) => {
     draftRevision.current += 1
     setDraft(value => restoreWithdrawnDraft(value, text))
-    setAttachment(attachments?.[0] ?? null)
+    setAttachments(restored ?? [])
     requestAnimationFrame(() => {
       const input = composeForm.current?.querySelector('textarea')
       input?.focus({ preventScroll: true })
@@ -527,10 +527,10 @@ function XixiContext({ task, now, active, preview, appearance, chat, onSettings,
     <form ref={composeForm} className="xixi-compose" onSubmit={event => { event.preventDefault(); void send() }}>
       <label className="p0-sr-only" htmlFor="wb-xixi-input">结合当前事项和析熙对话</label>
       <XixiInput value={draft} onChange={value => { draftRevision.current += 1; setDraft(value) }} disabled={preview || chat.busy} onSubmit={() => void send()} />
-      <ChatAttachmentPreview attachment={attachment} error={image.error} reading={image.reading} readingLabel={image.readingLabel} onRemove={() => { draftRevision.current += 1; setAttachment(null) }} disabled={preview || chat.busy} />
+      <ChatAttachmentPreview attachments={attachments} error={image.error} reading={image.reading} readingLabel={image.readingLabel} onRemove={index => { draftRevision.current += 1; removeAttachment(index) }} onCancelReading={() => { draftRevision.current += 1; cancelReading() }} disabled={preview || chat.busy} />
       <footer><div className="xixi-compose-tools"><ContextMeter key={chat.conversation?.conversationId} chat={chat} />{warning && <small>{warning}</small>}{preview && <small>示例草稿不会发送</small>}</div><div className="xixi-send-actions">
         <ChatAttachmentPicker id="wb-image-upload" onFiles={files => { draftRevision.current += 1; void image.selectFiles(files) }} disabled={preview || chat.busy || chat.loading} />
-        <button type="submit" className="wb-action xixi-send" disabled={preview || image.reading || chat.busy || chat.loading || (!draft.trim() && !attachment)}>{chat.sending ? '正在想' : '发给析熙'}</button>
+        <button type="submit" className="wb-action xixi-send" disabled={preview || image.reading || chat.busy || chat.loading || (!draft.trim() && !attachments.length)}>{chat.sending ? '正在想' : '发给析熙'}</button>
       </div></footer>
       {!preview && chat.error && <p className="xixi-send-error" role="alert">{chat.error}{!chat.status?.configured && <button type="button" className="xixi-text-button" onClick={onSettings}>打开设置</button>}</p>}
       {!preview && chat.waitingNotice && <p className="xixi-delivery" role="status">{chat.waitingNotice}</p>}

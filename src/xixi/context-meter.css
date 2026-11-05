@@ -10,6 +10,8 @@
 .xixi-context-heading { display:flex; align-items:baseline; justify-content:space-between; gap:12px; margin:12px 0 10px; font-variant-numeric:tabular-nums }
 .xixi-context-heading strong { font-size:13px; font-weight:400 }
 .xixi-context-heading > span { color:var(--p0-muted); font-size:11px }
+.xixi-context-current { display:flex; align-items:baseline; justify-content:space-between; gap:10px; padding:7px 0; border-block:1px solid color-mix(in srgb,var(--p0-muted) 18%,transparent); color:var(--p0-muted); font-size:10px; font-variant-numeric:tabular-nums }
+.xixi-context-current strong { color:var(--p0-fg); font-size:11px; font-weight:400; text-align:right }
 .xixi-context-content dl { display:grid; grid-template-columns:1fr 1fr; gap:12px; margin:0 0 10px }
 .xixi-context-content dl > div { display:flex; flex-direction:column; gap:2px }
 .xixi-context-content dt,.xixi-context-content small { color:var(--p0-muted); font-size:10px }

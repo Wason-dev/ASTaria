@@ -3,7 +3,10 @@ import { BACKUP_IMPORT_REQUEST_MAX_BYTES, BACKUP_IMPORT_TOO_LARGE } from './back
 // Explicit wire-body cap, independent of decoded attachment limits. Base64,
 // JSON escaping and metadata can push a valid document over this cap; reject
 // the complete request rather than truncating its original bytes or text.
-export const CHAT_REQUEST_MAX_BYTES = 32 * 1024 * 1024
+// A maximal chat message holds a 200 MiB original document (Base64 ~266.7 MiB),
+// up to 8 MiB of extracted page JPEGs and up to 1M text characters, so the chat
+// endpoint alone gets a 300 MiB body cap. Other endpoints keep their own bounds.
+export const CHAT_REQUEST_MAX_BYTES = 300 * 1024 * 1024
 export function localRequestLimit(path: string): { bytes: number; message: string } {
   const endpoint = path.split('?')[0]
   if (endpoint === '/api/data/import') return { bytes: BACKUP_IMPORT_REQUEST_MAX_BYTES, message: BACKUP_IMPORT_TOO_LARGE }

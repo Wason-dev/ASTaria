@@ -9,6 +9,7 @@ import { createLocalService } from '../server/index.mjs'
 import { getModelSettings, saveModelSettings } from '../server/modelSettings.mjs'
 import { localDay } from '../src/home/agenda.ts'
 import { finishArguments } from './fixtures/model-receipt.mjs'
+import { contextMeterKey } from '../server/contextUsage.mjs'
 
 process.env.TZ = 'Asia/Shanghai'
 const vault = { read: async () => 'sk-FAKE-stream-tests-only', status: async () => true }
@@ -28,6 +29,12 @@ function bytesResponse(raw, { fragment = true } = {}) {
 const sse = values => bytesResponse(frames(values))
 const final = (text = '已保存。', reasoning = ' \n完成核对。\t ') => sse([
   chunk({ reasoning_content: reasoning }), chunk({ content: text }), chunk({}, 'stop'), '[DONE]',
+])
+const finalWithUsage = (text, promptTokens, completionTokens) => sse([
+  chunk({ content: text }), chunk({}, 'stop'), { choices: [], usage: { prompt_tokens: promptTokens, completion_tokens: completionTokens } }, '[DONE]',
+])
+const streamWithUsage = (chunks, promptTokens, completionTokens) => sse([
+  ...chunks, { choices: [], usage: { prompt_tokens: promptTokens, completion_tokens: completionTokens } }, '[DONE]',
 ])
 const toolFrames = (name, args, { id = randomUUID(), reasoning = ' \n先执行，再汇报。\t ', finish = 'tool_calls', done = true } = {}) => {
   const arg = JSON.stringify(args), nameAt = Math.max(1, Math.floor(name.length / 2)), argAt = Math.floor(arg.length / 2)
@@ -88,15 +95,37 @@ test('SSE reassembles split UTF-8, exact reasoning and interleaved tool argument
   assert.deepEqual(result.usage, { prompt_tokens: 20, completion_tokens: 30 })
 })
 
+test('local Qwen thinking tags and reasoning aliases become the shared reasoning channel', async () => {
+  const emitted = []
+  const complete = createCompletion(vault, async () => sse([
+    chunk({ content: '<thi' }), chunk({ content: 'nk>先核对' }), chunk({ content: '一下</thi' }),
+    chunk({ content: 'nk>回复已到达。' }), chunk({}, 'stop'), '[DONE]',
+  ]))
+  const tagged = await complete({ messages: [{ role: 'user', content: '测试本地思考' }] }, { onDelta: delta => emitted.push(delta) })
+  assert.equal(tagged.choices[0].message.reasoning_content, '先核对一下')
+  assert.equal(tagged.choices[0].message.content, '回复已到达。')
+  assert.equal(emitted.filter(item => item.type === 'reasoning').map(item => item.delta).join(''), '先核对一下')
+  assert.equal(emitted.filter(item => item.type === 'content').map(item => item.delta).join(''), '回复已到达。')
+
+  const aliased = await createCompletion(vault, async () => sse([
+    chunk({ reasoning: '本地字段思考。' }), chunk({ content: '答案。' }), chunk({}, 'stop'), '[DONE]',
+  ]))({ messages: [{ role: 'user', content: '测试 reasoning 字段' }] }, { onDelta() {} })
+  assert.equal(aliased.choices[0].message.reasoning_content, '本地字段思考。')
+  assert.equal(aliased.choices[0].message.content, '答案。')
+})
+
 test('streaming output estimates grow before a provider usage frame arrives', async () => {
   const reports = []
   const complete = createCompletion(vault, async () => sse([
     chunk({ reasoning_content: '先核对当前日程。' }), chunk({ content: '已经保存好了。' }), chunk({}, 'stop'), '[DONE]',
   ]))
-  await complete({ messages: [{ role: 'user', content: '记录活动' }] }, { onDelta() {}, onContextUsage: usage => reports.push(usage) })
-  assert.equal(reports[0].outputTokens, 0)
-  assert.ok(reports.at(-1).outputTokens > 0)
-  assert.equal(reports.at(-1).source, 'estimate')
+  await complete({ messages: [{ role: 'user', content: '记录活动' }] }, { onDelta() {}, onContextUsage: (usage, meta) => reports.push({ usage, meta }) })
+  assert.equal(reports[0].usage.outputTokens, 0)
+  assert.ok(reports.at(-1).usage.outputTokens > 0)
+  assert.equal(reports.at(-1).usage.source, 'estimate')
+  assert.ok(reports.every(item => item.meta.invocationId === reports[0].meta.invocationId))
+  assert.equal(reports[0].meta.completed, false)
+  assert.equal(reports.at(-1).meta.completed, true)
 })
 
 test('reasoning updates the meter while the stream is still open, then official usage replaces it', async () => {
@@ -241,6 +270,27 @@ test('service streams phases and final durable state, while same request id repl
   assert.deepEqual(repeat.events.map(event => event.type), ['result'])
   assert.equal(repeat.events[0].result.operations[0].id, result.operations[0].id)
   assert.equal(f.db.listTasks().length, 1)
+})
+
+test('context meter accumulates complete model calls across tool rounds and user turns', async t => {
+  const f = await serviceFixture(t)
+  f.responses.push(
+    streamWithUsage(toolFrames('remember', { content: '喜欢清晰的回答', evidence: '用户明确说喜欢清晰的回答', scope: 'global', kind: 'preference' }).slice(0, -1), 100, 50),
+    finalWithUsage('已记住。', 200, 40),
+  )
+  const first = await f.chat(input('记住我喜欢清晰的回答'))
+  assert.equal(first.events.at(-1).result.status, 'completed')
+  let usage = f.db.getPreference(contextMeterKey('main')).usage
+  assert.equal(usage.requestUsedTokens, 390)
+  assert.equal(usage.sessionUsedTokens, 390)
+
+  f.responses.push(finalWithUsage('你好。', 70, 10))
+  const second = await f.chat(input('你好'))
+  assert.equal(second.events.at(-1).result.status, 'completed')
+  usage = f.db.getPreference(contextMeterKey('main')).usage
+  assert.equal(usage.usedTokens, 80, 'the current-window sample remains the latest provider request')
+  assert.equal(usage.requestUsedTokens, 80, 'a new user turn starts its own subtotal')
+  assert.equal(usage.sessionUsedTokens, 470, 'the conversation total carries forward instead of resetting')
 })
 
 test('retry after an interrupted scheduling stream continues the saved task instead of duplicating it', async t => {

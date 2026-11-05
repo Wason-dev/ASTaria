@@ -50,7 +50,7 @@ test('export restores connection foreign keys and timeout without a dirty revisi
 test('an oversized export rolls back only unacknowledged data and keeps reads and subsequent writes usable',async()=>{
   const f=fixture(),session=await createMobileSession(f)
   const task=await session.call('/api/tasks/create',{title:'已确认'});f.oversize(true)
-  await assert.rejects(session.call('/api/tasks/create',{title:'不能伪报保存'}),/64 MiB/)
+  await assert.rejects(session.call('/api/tasks/create',{title:'不能伪报保存'}),/320 MiB/)
   f.oversize(false)
   assert.deepEqual((await session.call('/api/tasks')).map(task=>task.title),['已确认'])
   await session.call('/api/tasks/update',{id:task.id,patch:{title:'恢复后可继续'},expectedUpdatedAt:task.updatedAt})

@@ -8,12 +8,18 @@ html[data-mobile] .home-workspace {
   inset: var(--safe-area-inset-top, env(safe-area-inset-top)) var(--safe-area-inset-right, env(safe-area-inset-right)) var(--safe-area-inset-bottom, env(safe-area-inset-bottom)) var(--safe-area-inset-left, env(safe-area-inset-left));
 }
 html[data-mobile] .p0 button { touch-action: manipulation }
+/* Native selection belongs to editable fields and message text, not the
+   surrounding glass, navigation labels or action buttons. */
+html[data-mobile] .p0 { -webkit-user-select:none; user-select:none; -webkit-touch-callout:none; }
+html[data-mobile] .p0 :is(input,textarea,[contenteditable=true],.xixi-markdown,.xixi-reasoning-content) {
+  -webkit-user-select:text; user-select:text; -webkit-touch-callout:default;
+}
 /* Android follows the compact content rhythm. iOS needs 16px editable controls
    to avoid WebKit zooming the viewport on focus; do not enlarge all platforms. */
 html[data-mobile] .p0 :is(input, textarea, select) { font-size: 14px; line-height: 1.6 }
 html[data-mobile="ios"] .p0 :is(input, textarea, select) { font-size: 16px }
 /* Chat stays close to the 13px message rhythm; native root scrolling is off. */
-html[data-mobile="ios"] .p0 :is(.home-xixi textarea,.wb-input-textarea) { font-size:14px }
+html[data-mobile="ios"] .p0 :is(.home-xixi textarea,.wb-input-textarea,.xixi-settings input,.xixi-settings textarea) { font-size:14px }
 @supports (-webkit-touch-callout: none) {
   html[data-mobile="preview"] .p0 :is(input, textarea, select) { font-size: 16px }
 }
@@ -95,6 +101,11 @@ html[data-mobile-viewport^=native-] .home-workspace .home-morph {
   height:calc(38px + (var(--home-keyboard-height,var(--m-chat-height)) - 38px) * var(--home-chat-progress))!important;
   transition:none;
 }
+/* The outer glass morph clips a stable transcript. Its long message list
+   must not relayout at each interpolated height of the opening pill. */
+html[data-mobile] .home-morph .home-deck {
+  bottom:auto; height:var(--home-keyboard-height,var(--home-chat-end-height));
+}
 html[data-mobile] .p0 :is(.xixi-settings-scroll,.free-time-scroll,.wb-scroll) { bottom:auto; height:calc(var(--m-visible-height,var(--m-layout-height,100svh)) - var(--workspace-content-top) - 14px - var(--safe-area-inset-top,0px)); }
 html[data-mobile] .p0 :is(.tti-dialog,.ics-import,.pl-dialog,.home-task-dialog) { max-height:calc(var(--m-visible-height,100svh) - 32px); }
 html[data-mobile] .home-workspace[data-page=settings] > .home-scene-ui,
@@ -155,8 +166,9 @@ html[data-mobile] .home-workspace[data-theme=light] {
   --m-panel-rgb:250 251 252; --m-scene-fill:rgb(252 253 255 / .65);
 }
 html[data-mobile] .home-workspace[data-glass-tone=dark] { --m-panel-tint:.62; }
-/* Only the expanded home clear glass gets four points more tint. */
-html[data-mobile] .home-workspace[data-chat-open=true] .home-morph[data-chat-glass=clear] {
+/* Preserve the established dark-glass fill. Light clear glass adjusts only
+   sampled light in GlassSurface, never adds a colored overlay. */
+html[data-mobile] .home-workspace[data-chat-open=true][data-glass-tone=dark] .home-morph[data-chat-glass=clear] {
   --mobile-glass-fill:rgb(var(--m-panel-rgb) / calc(var(--m-panel-tint) + .04 * var(--home-chat-progress,0)));
 }
 .mobile-workspace-scene { position:absolute; inset:0; pointer-events:none; background:var(--m-scene-fill); visibility:hidden; }
@@ -195,7 +207,7 @@ html[data-mobile] .p0 .home-workspace .xixi-settings { --settings-line:var(--m-l
 
 /* Touch controls cannot depend on hover for their readable state. Keep the
    existing materials; separate the ink from bright scene details instead. */
-html[data-mobile] .home-workspace { --m-chat-secondary:#d9dce1; --m-chat-text-shadow:0 1px 2px rgb(0 0 0 / .9), 0 0 5px rgb(0 0 0 / .55); --m-chat-icon-shadow:drop-shadow(0 1px 2px rgb(0 0 0 / .8)); }
+html[data-mobile] .home-workspace { --m-chat-secondary:#d9dce1; --m-chat-text-shadow:none; --m-chat-icon-shadow:none; }
 html[data-mobile] .home-workspace[data-theme=light] { --m-chat-secondary:#4b535e; --m-chat-text-shadow:none; --m-chat-icon-shadow:none; }
 html[data-mobile] .p0 .xixi-message-actions { opacity:1 }
 html[data-mobile] .p0 :is(.xixi-message-actions button,.xixi-reasoning-toggle,.xixi-reasoning-copy,.xixi-reasoning-round>small,.xixi-collection-summary,.xixi-receipt-details,.xixi-stream-status,.xixi-status) { color:var(--m-chat-secondary); text-shadow:var(--m-chat-text-shadow) }
@@ -213,12 +225,26 @@ html[data-mobile] .p0 dialog.import-surface {
   margin:0 auto; width:min(920px,calc(100% - 24px)); height:min(720px,var(--m-dialog-height)); max-height:var(--m-dialog-height);
   border-radius:22px; border-bottom:1px solid var(--import-line);
 }
-html[data-mobile] .p0 dialog.import-surface.m-calendar-sheet { width:min(560px,calc(100% - 24px)); height:auto; }
+html[data-mobile] .p0 dialog.import-surface.m-calendar-sheet {
+  left:max(24px,var(--safe-area-inset-left,0px)); right:max(24px,var(--safe-area-inset-right,0px));
+  width:min(360px,calc(100% - max(24px,var(--safe-area-inset-left,0px)) - max(24px,var(--safe-area-inset-right,0px))));
+  height:auto; max-height:min(600px,var(--m-dialog-height));
+}
+/* Menus and their child forms share a lower, safe viewport anchor. */
+html[data-mobile] .p0 dialog.import-surface.m-calendar-sheet {
+  --m-dialog-top:calc(var(--safe-area-inset-top,env(safe-area-inset-top,0px)) + var(--workspace-content-top,52px) + clamp(16px,4svh,34px));
+}
 html[data-mobile] .p0 .import-surface .import-surface-content { height:100%; min-height:0; max-height:100%; overflow:hidden; }
 html[data-mobile] .p0 .import-surface .import-header { padding:14px 16px 12px; }
 html[data-mobile] .p0 .import-surface .import-footer { padding:12px 16px; }
 html[data-mobile] .p0 .import-surface .import-body { flex:1 1 0; min-height:0; overflow-y:auto; scroll-padding-bottom:20px; padding-bottom:24px; }
 html[data-mobile] .p0 .import-surface .m-calendar-sheet-body { flex:0 1 auto; }
+html[data-mobile] .p0 .m-calendar-sheet .import-surface-content {
+  height:auto; max-height:min(598px,calc(var(--m-dialog-height) - 2px));
+}
+html[data-mobile] .p0 .m-calendar-sheet .m-calendar-sheet-heading { padding:8px 12px; }
+html[data-mobile] .p0 .m-calendar-sheet .m-calendar-sheet-body { padding:8px 12px 12px; }
+html[data-mobile] .p0 .m-calendar-sheet .m-calendar-menu { gap:2px; }
 @media (min-width:748px) {
   html[data-mobile] .p0 dialog.import-surface {
     bottom:calc(100dvh - var(--m-visible-offset-top,0px) - var(--m-visible-height,100dvh) + var(--m-dialog-bottom));
@@ -234,3 +260,26 @@ html[data-mobile] .p0 .home-workspace[data-page=home][data-theme=light]::before 
 }
 html[data-mobile] .p0 .xixi-message[data-role=assistant] > span { color:var(--m-chat-secondary); text-shadow:var(--m-chat-text-shadow); }
 html[data-mobile] .p0 .xixi-stream > span small { color:inherit; }
+
+html[data-mobile] .horizon-studio .orbit-heading {
+  top:calc(var(--safe-area-inset-top,env(safe-area-inset-top,0px)) + 20px);
+  left:max(22px,var(--safe-area-inset-left,0px));
+}
+html[data-mobile] .horizon-studio .orbit-footer {
+  bottom:calc(var(--safe-area-inset-bottom,env(safe-area-inset-bottom,0px)) + 16px);
+  left:max(18px,var(--safe-area-inset-left,0px)); right:max(18px,var(--safe-area-inset-right,0px));
+  gap:12px; flex-wrap:wrap;
+}
+html[data-mobile] .horizon-studio .horizon-tools { max-width:100%; gap:4px; }
+html[data-mobile] .horizon-studio .horizon-group-controls { gap:12px; }
+html[data-mobile] .p0 .horizon-studio :is(.horizon-group-controls button,.horizon-fixed>button,.orbit-actions button) {
+  min-height:44px; font-size:13px; padding:10px 12px;
+}
+html[data-mobile] .horizon-studio .orbit-actions { margin-left:auto; gap:10px; }
+html[data-mobile] .p0 .horizon-studio .orbit-actions .orbit-select { min-width:72px; padding:10px 18px; }
+html[data-mobile] .p0 .horizon-browse button { width:44px; height:44px; }
+html[data-mobile] .horizon-studio {
+  --horizon-feedback-bottom:calc(var(--safe-area-inset-bottom,env(safe-area-inset-bottom,0px)) + 30px + var(--horizon-footer-height,44px));
+}
+html[data-mobile] .horizon-studio :is(.orbit-caption,.horizon-detail-hint,.horizon-progress,.orbit-error) { bottom:var(--horizon-feedback-bottom); }
+html[data-mobile] .horizon-studio .horizon-browse { top:min(var(--horizon-browse-y,80%),calc(100% - var(--horizon-feedback-bottom) - 100px)); }

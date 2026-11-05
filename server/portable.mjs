@@ -16,13 +16,22 @@ export function jsonEqual(left, right) {
   return a.length === b.length && a.every(key => Object.hasOwn(right, key) && jsonEqual(left[key], right[key]))
 }
 export function decodeBase64(value) {
-  const text = atob(value)
-  return Uint8Array.from(text, character => character.charCodeAt(0))
+  const padding = value.endsWith('==') ? 2 : value.endsWith('=') ? 1 : 0
+  const output = new Uint8Array(value.length / 4 * 3 - padding)
+  let position = 0
+  for (let offset = 0; offset < value.length; offset += 65536) {
+    const chunk = atob(value.slice(offset, offset + 65536))
+    for (let i = 0; i < chunk.length; i++) output[position++] = chunk.charCodeAt(i)
+  }
+  return output
 }
 export function encodeBase64(bytes) {
-  let text = ''
-  for (let i = 0; i < bytes.length; i += 8192) text += String.fromCharCode(...bytes.subarray(i, i + 8192))
-  return btoa(text)
+  const parts = []
+  // Multiples of three keep padding exclusively in the final chunk.
+  for (let offset = 0; offset < bytes.length; offset += 24576) {
+    parts.push(btoa(String.fromCharCode(...bytes.subarray(offset, offset + 24576))))
+  }
+  return parts.join('')
 }
 export function joinBytes(chunks) {
   const bytes = new Uint8Array(chunks.reduce((size, chunk) => size + chunk.byteLength, 0))

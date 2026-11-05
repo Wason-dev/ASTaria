@@ -20,9 +20,15 @@ let reminders
 let sync
 let startupServices
 const smokeTest = process.argv.includes('--smoke-test')
+function windowBackground(theme = service?.windowTheme()) {
+  return theme === 'light' ? '#f8f6f2' : '#050506'
+}
 function updateWindowTheme() {
   if (process.platform === 'win32' && window && !window.isDestroyed()) {
+    window.setBackgroundColor(windowBackground())
     window.setTitleBarOverlay({ color: '#00000000', symbolColor: service.windowTheme() === 'light' ? '#30343a' : '#eeeae3', height: 28 })
+  } else if (window && !window.isDestroyed()) {
+    window.setBackgroundColor(windowBackground())
   }
 }
 // The acceptance run must never open the user's SQLite file or Keychain.
@@ -187,7 +193,12 @@ async function start() {
     minWidth: 1024,
     minHeight: 720,
     show: false,
-    backgroundColor: '#050608',
+    // Keep the native backing in the same opaque palette as the root scene.
+    // During a macOS window move/resize Chromium can briefly present that
+    // backing before the transparent WebGL layer is repainted; a mismatched
+    // black backing is visible as a full-window flash.
+    backgroundColor: windowBackground(),
+    paintWhenInitiallyHidden: true,
     title: 'ASTaria',
     // Keep full-size content and control the native buttons ourselves. The
     // built-in customButtonsOnHover hit area can hide the buttons as soon as
@@ -207,6 +218,9 @@ async function start() {
       sandbox: true,
       webSecurity: true,
       allowRunningInsecureContent: false,
+      // A dragged native window may be treated as occluded for a frame. Do
+      // not let background throttling turn that compositor frame into black.
+      backgroundThrottling: false,
     },
   })
   if (process.platform === 'win32') {

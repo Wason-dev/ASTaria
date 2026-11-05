@@ -172,6 +172,7 @@ final class ViewController: CAPBridgeViewController {
         super.capacitorDidLoad()
         applySceneBackground(UserDefaults.standard.string(forKey: sceneThemeKey) ?? "dark", to: webView)
         bridge?.registerPluginInstance(ASTariaSecretsPlugin())
+        bridge?.registerPluginInstance(ASTariaNetworkPlugin())
         bridge?.registerPluginInstance(appearancePlugin)
         if let webView { appearancePlugin.installKeyboardGuide(in: webView) }
     }

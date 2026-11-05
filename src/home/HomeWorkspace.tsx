@@ -147,13 +147,16 @@ export function HomeWorkspace({ readCamera, onViewChange, onThemeChange, onRespo
   const [settingsTab, setSettingsTab] = useState<'析熙' | '通知'>('析熙')
   const settingsOpener = useRef<HTMLElement | null>(null)
   const [chatOpen, setChatOpen] = useState(false)
+  const [directChatEntry, setDirectChatEntry] = useState(false)
   const [informationActive, setInformationActive] = useState(false)
   const [cameraMissing, setCameraMissing] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const [clarifyingWish, setClarifyingWish] = useState<Wish | null>(null)
   const [refiningPlan, setRefiningPlan] = useState<Pick<FreeTimeGoal, 'id' | 'title'> | null>(null)
   const [receiptScenarioId, setReceiptScenarioId] = useState<string | null>(null)
-  const homeGlass = useMemo(() => ({ transmission: HOME_GLASS.chatTransmission, blur: preferences.value.glass === 'soft' ? 6 : 0, rim: HOME_GLASS.rim, reflection: HOME_GLASS.reflection, shadow: HOME_GLASS.shadow }), [preferences.value.glass])
+  const homeGlass = useMemo(() => ({ transmission: HOME_GLASS.chatTransmission, blur: preferences.value.glass === 'soft' ? 6 : 0, rim: HOME_GLASS.rim, reflection: HOME_GLASS.reflection, shadow: HOME_GLASS.shadow,
+    backdropBrightness: mobile && preferences.value.glass === 'clear' && preferences.value.glassTone !== 'dark' ? .92 : 1,
+  }), [mobile, preferences.value.glass, preferences.value.glassTone])
   const [draft, setDraft] = useState(() => readDraft())
   const draftKey = clarifyingWish ? `${DRAFT_KEY}:wish:${clarifyingWish.id}` : refiningPlan ? `${DRAFT_KEY}:plan:${refiningPlan.id}` : DRAFT_KEY
   const clarifyWishAction = useRef<(wish: Wish) => void>(() => {})
@@ -167,12 +170,12 @@ export function HomeWorkspace({ readCamera, onViewChange, onThemeChange, onRespo
   const inputPulseSequence = useRef(0)
   const [draftWarning, setDraftWarning] = useState('')
   const image = useChatAttachment(data.saving || data.loading || Boolean(data.loadError) || chat.busy || chat.loading)
-  const { attachment, setAttachment } = image
-  const captureDraftCompletion = useChatDraftCompletion(draftKey, draft, attachment, draftRevision, () => {
-    setDraft(''); setAttachment(null); stopInputPulse()
+  const { attachments, setAttachments, removeAttachment, cancelReading } = image
+  const captureDraftCompletion = useChatDraftCompletion(draftKey, draft, attachments, draftRevision, () => {
+    setDraft(''); setAttachments([]); stopInputPulse()
   })
   const [selectedId, setSelectedId] = useState<string | null>(null)
-  const [layout, setLayout] = useState({ width: innerWidth, height: innerHeight, taskBottom: innerHeight * .43 + 49, chatTop: 52, chatBottom: 40 })
+  const [layout, setLayout] = useState({ width: innerWidth, height: innerHeight, sceneWidth: innerWidth, sceneHeight: innerHeight, sceneX: 0, sceneY: 0, taskBottom: innerHeight * .43 + 49, chatTop: 52, chatBottom: 40 })
   const root = useRef<HTMLDivElement>(null)
   const nav = useRef<HTMLElement>(null)
   const brand = useRef<HTMLButtonElement>(null)
@@ -225,17 +228,9 @@ export function HomeWorkspace({ readCamera, onViewChange, onThemeChange, onRespo
     if (launch.current) { launch.current.style.opacity = String(Math.max(0, 1 - amount * 4)); launch.current.style.visibility = amount > .35 ? 'hidden' : 'visible' }
     if (deck.current) { deck.current.style.opacity = String(Math.max(0, Math.min(1, (amount - .45) / .55))); deck.current.style.visibility = amount > .35 ? 'visible' : 'hidden' }
   }, [sceneUnavailable, cameraMissing, chatOpen, layout, compact, mobile])
-  const readForegroundCamera = useCallback(() => {
-    const camera = readCamera()
-    if (!mobile || !camera?.presentation || !root.current) return camera
-    const content = root.current, scene = content.closest<HTMLElement>('.p0')
-    if (!scene) return camera
-    // Native safe-area insets belong to the foreground only; the media still
-    // fills the physical window. Translate its circle into this local box.
-    return { ...camera, presentation: { ...camera.presentation, width: content.clientWidth, height: content.clientHeight,
-      cx: camera.presentation.cx - content.offsetLeft, cy: camera.presentation.cy - content.offsetTop } }
-  }, [readCamera, mobile])
-  const camera = useSceneCamera(readForegroundCamera, `${page}:${chatOpen}:${stringsOpen}:${layout.width}:${layout.height}`, animateSceneUI, chatInteractionPhase)
+  // Projection always uses the full scene. BlackHoleEntry translates the final
+  // circle into the inset foreground once, for realtime and media alike.
+  const camera = useSceneCamera(readCamera, `${page}:${chatOpen}:${stringsOpen}:${layout.width}:${layout.height}`, animateSceneUI, chatInteractionPhase)
   const progress = sceneUnavailable || cameraMissing ? Number(chatOpen) : chatCameraProgress(camera)
 
   useEffect(() => {
@@ -250,6 +245,9 @@ export function HomeWorkspace({ readCamera, onViewChange, onThemeChange, onRespo
     const measure = () => {
       if (!root.current || !current.current) return
       const box = root.current.getBoundingClientRect()
+      const sceneBox = root.current.closest('.p0')?.getBoundingClientRect() ?? box
+      const sceneWidth = sceneBox.width, sceneHeight = sceneBox.height
+      const sceneX = box.left - sceneBox.left, sceneY = box.top - sceneBox.top
       // Keyboard progress changes only the foreground CSS box, never the
       // scene/camera's layout baseline or the morph's animation target.
       const height = box.height
@@ -265,11 +263,14 @@ export function HomeWorkspace({ readCamera, onViewChange, onThemeChange, onRespo
       if (mobile && slogan?.height) sloganInset = box.bottom - slogan.top
       const chatBottom = mobile ? sloganInset + visualGap : 40
       setLayout(previous => previous.width === box.width && previous.height === height && previous.taskBottom === taskBottom
+        && previous.sceneWidth === sceneWidth && previous.sceneHeight === sceneHeight && previous.sceneX === sceneX && previous.sceneY === sceneY
         && previous.chatTop === chatTop && previous.chatBottom === chatBottom
-        ? previous : { width: box.width, height, taskBottom, chatTop, chatBottom })
+        ? previous : { width: box.width, height, sceneWidth, sceneHeight, sceneX, sceneY, taskBottom, chatTop, chatBottom })
     }
     const observer = new ResizeObserver(measure)
     if (root.current) observer.observe(root.current)
+    const scene = root.current?.closest('.p0')
+    if (scene) observer.observe(scene)
     if (current.current) observer.observe(current.current)
     if (nav.current) observer.observe(nav.current)
     const slogan = root.current?.closest('.p0')?.querySelector('.p0-whisper')
@@ -328,6 +329,7 @@ export function HomeWorkspace({ readCamera, onViewChange, onThemeChange, onRespo
     clearTimeout(menuTimer.current)
     setMenuOpen(false)
     if (open === chatOpen) return
+    setDirectChatEntry(false)
     if (open) setInformationActive(false)
     focusAfterTransition.current = true
     setCameraMissing(!readCamera())
@@ -341,6 +343,7 @@ export function HomeWorkspace({ readCamera, onViewChange, onThemeChange, onRespo
     if (next === page) brand.current?.focus({ preventScroll: true })
     setMenuOpen(false)
     setSelectedId(null)
+    setDirectChatEntry(next === 'home' && openChat && page !== 'home')
     setPage(next)
     if (next !== 'home') {
       focusAfterTransition.current = false
@@ -441,17 +444,17 @@ export function HomeWorkspace({ readCamera, onViewChange, onThemeChange, onRespo
   }
   const submit = async (event: FormEvent) => {
     event.preventDefault()
-    if (image.isReading() || (!draft.trim() && !attachment) || data.saving || data.loading || data.loadError || chat.busy) return
+    if (image.isReading() || (!draft.trim() && !attachments.length) || data.saving || data.loading || data.loadError || chat.busy) return
     const sent = draft
-    const accepted = await chat.send(sent, { page: 'home', ...(clarifyingWish ? { wishId: clarifyingWish.id } : {}), ...(refiningPlan ? { freeTimeGoalId: refiningPlan.id } : {}), timezone: Intl.DateTimeFormat().resolvedOptions().timeZone }, attachment ? [attachment] : undefined, undefined, captureDraftCompletion())
+    const accepted = await chat.send(sent, { page: 'home', ...(clarifyingWish ? { wishId: clarifyingWish.id } : {}), ...(refiningPlan ? { freeTimeGoalId: refiningPlan.id } : {}), timezone: Intl.DateTimeFormat().resolvedOptions().timeZone }, attachments.length ? attachments : undefined, undefined, captureDraftCompletion())
     if (accepted) {
       compose.current?.focus({ preventScroll: true })
     }
   }
-  const restoreDraft = (text: string, attachments?: ChatAttachment[]) => {
+  const restoreDraft = (text: string, restored?: ChatAttachment[]) => {
     draftRevision.current += 1
     setDraft(value => restoreWithdrawnDraft(value, text))
-    setAttachment(attachments?.[0] ?? null)
+    setAttachments(restored ?? [])
     requestAnimationFrame(() => {
       compose.current?.focus({ preventScroll: true })
       if (compose.current) compose.current.setSelectionRange(compose.current.value.length, compose.current.value.length)
@@ -561,12 +564,13 @@ export function HomeWorkspace({ readCamera, onViewChange, onThemeChange, onRespo
     <div className="home-scene-ui" inert={page !== 'home' || stringsOpen} aria-hidden={page !== 'home' || stringCovered}>
     <BlackHoleEntry
       camera={camera}
-      width={layout.width}
-      height={layout.height}
+      width={layout.sceneWidth}
+      height={layout.sceneHeight}
+      origin={{ x: layout.sceneX, y: layout.sceneY }}
       visible={page === 'home' && !showFirstRun && !chatOpen && !stringCovered && !stringsOpen && !sceneUnavailable && !camera.cameraTransition && progress < .08}
       onEnter={() => openStrings()}
     />
-    <div ref={current} className="home-current" style={{ opacity: Math.max(0, 1 - progress * 3), visibility: progress > .6 ? 'hidden' : 'visible' }} inert={chatOpen}>
+    <div ref={current} className="home-current" data-direct-chat={directChatEntry} style={{ opacity: Math.max(0, 1 - progress * 3), visibility: progress > .6 ? 'hidden' : 'visible' }} inert={chatOpen}>
       <span>当前任务</span>
       <button ref={currentButton} className="home-current-title" onClick={() => data.loadError ? data.retry() : currentTask ? openTask(currentTask.id) : changeChat(true)}
         disabled={data.loading} aria-label={currentTask && !data.loadError ? `${currentTask.title}，${STATUS_LABELS[currentTask.status]}，打开任务详情` : undefined}>
@@ -578,7 +582,7 @@ export function HomeWorkspace({ readCamera, onViewChange, onThemeChange, onRespo
       '--home-chat-progress': progress, '--home-chat-start-top': `${startTop}px`,
       '--home-chat-end-top': `${endTop}px`, '--home-chat-end-height': `${endHeight}px` } as CSSProperties} data-progress={progress.toFixed(3)} data-chat-glass={preferences.value.glass} data-compact={compact} data-information-active={informationActive}>
       <GlassSurface geometryRef={morphGlass} width={Math.round(extendedWidth)} height={Math.round(height)} radius={radius} progress={progress} material={homeGlass} />
-      <button ref={launch} className="home-launch" onClick={() => changeChat(true)} aria-expanded={chatOpen} aria-controls="home-xixi"
+      <button ref={launch} className="home-launch" data-direct-chat={directChatEntry} onClick={() => changeChat(true)} aria-expanded={chatOpen} aria-controls="home-xixi"
         style={{ opacity: Math.max(0, 1 - progress * 4), visibility: progress > .35 ? 'hidden' : 'visible' }} disabled={chatOpen}>交给析熙</button>
       <div ref={deck} className="home-deck" style={{ opacity: Math.max(0, Math.min(1, (progress - .45) / .55)), visibility: chatVisible ? 'visible' : 'hidden' }}>
       <div className="home-pane-track" style={{ width: endWidth * 2, transform: `translateX(${compact && informationActive ? -endWidth : 0}px)` }}>
@@ -613,10 +617,10 @@ export function HomeWorkspace({ readCamera, onViewChange, onThemeChange, onRespo
               setDraft(value)
             }} onBlur={stopInputPulse} {...submitKeys} />
           </div>
-          <ChatAttachmentPreview attachment={attachment} error={image.error} reading={image.reading} readingLabel={image.readingLabel} onRemove={() => { draftRevision.current += 1; setAttachment(null) }} disabled={data.saving || chat.busy} />
+          <ChatAttachmentPreview attachments={attachments} error={image.error} reading={image.reading} readingLabel={image.readingLabel} onRemove={index => { draftRevision.current += 1; removeAttachment(index) }} onCancelReading={() => { draftRevision.current += 1; cancelReading() }} disabled={data.saving || chat.busy} />
           <div className="home-compose-actions"><div className="xixi-compose-tools"><ContextMeter key={chat.conversation?.conversationId} chat={chat} /></div><div className="xixi-send-actions">
             <ChatAttachmentPicker id="home-image-upload" onFiles={files => { draftRevision.current += 1; void image.selectFiles(files) }} disabled={data.saving || data.loading || Boolean(data.loadError) || chat.busy || chat.loading} />
-            <button className="home-capture" type="submit" disabled={image.reading || data.saving || data.loading || Boolean(data.loadError) || chat.busy || chat.loading || (!draft.trim() && !attachment)}>{chat.sending ? '正在想' : '发给析熙'}</button>
+            <button className="home-capture" type="submit" disabled={image.reading || data.saving || data.loading || Boolean(data.loadError) || chat.busy || chat.loading || (!draft.trim() && !attachments.length)}>{chat.sending ? '正在想' : '发给析熙'}</button>
           </div></div>
           {chat.error && <p className="xixi-send-error" role="alert">{chat.error}{!chat.status?.configured && <button type="button" className="xixi-text-button" onClick={openSettings}>打开设置</button>}</p>}
           {chat.waitingNotice && <p className="xixi-delivery" role="status">{chat.waitingNotice}</p>}

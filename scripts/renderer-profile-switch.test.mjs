@@ -62,6 +62,30 @@ test('initial setup applies its profile even when defaults already match',()=>{
   }
 })
 
+test('native desktop resize defers GPU backing reallocations until the size settles', async () => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { userAgent: 'ASTaria Electron/44.1.0' } })
+  try {
+    const state = { host: { clientWidth: 1440, clientHeight: 900 }, disposed: false, contextLost: false,
+      resizeTimer: null, cssWidth: 0, cssHeight: 0, calls: 0,
+      resize() { this.calls++ },
+      cancelScheduledResize: BlackHoleRenderer.prototype.cancelScheduledResize }
+    for (let step = 0; step < 20; step++) {
+      state.host.clientWidth = 1440 + step
+      state.host.clientHeight = 900 + step
+      BlackHoleRenderer.prototype.deferResize.call(state)
+      assert.equal(state.cssWidth, state.host.clientWidth, 'CSS geometry follows each native size immediately')
+      assert.equal(state.calls, 0, 'intermediate sizes do not recreate GPU buffers')
+      if (step < 19) await new Promise(resolve => setTimeout(resolve, 8))
+    }
+    await new Promise(resolve => setTimeout(resolve, 330))
+    assert.equal(state.calls, 1, 'one settled size triggers one GPU resize')
+  } finally {
+    if (original) Object.defineProperty(globalThis, 'navigator', original)
+    else delete globalThis.navigator
+  }
+})
+
 test('round trips preserve the chosen FPS tier and manual quality while applying the workspace power cap',()=>{
   for (const [profile,fps] of [['economy',30],['balanced',45],['full',60],['smooth90',90],['smooth120',120]]) {
     const e=engine()

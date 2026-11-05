@@ -71,7 +71,7 @@ ASTaria 将事项、课表、日程和专注放在同一个空间里。你可以
 
 v1.0 的安装包尚未公开。当前可从 [Beta12.1 Release](https://github.com/Wason-dev/ASTaria/releases/tag/v0.1.0-beta.12.1) 下载 macOS 13+ Apple Silicon 版和 Windows x64 版；它们不包含本文展示的全部 v1.0 功能。请按[安装说明](INSTALL.md)选择对应文件并核对 SHA-256。
 
-v1.0 继续提供 Mac 与 Windows 桌面版，并首次提供 Android 与 iOS。Mac 正式分发使用 Developer ID 签名与 Apple 公证，Android 使用 release 签名；iOS 的 TestFlight 或 App Store 入口将在可用时公布。上述分发流程尚未完成，当前没有移动端公开下载或 TestFlight 邀请。
+v1.0 继续提供 Mac 与 Windows 桌面版，并首次提供 Android 与 iOS。Mac 正式分发使用 Developer ID 签名与 Apple 公证，Android 使用 release 签名；iOS 的 TestFlight 外部测试入口将在可用时公布。v1.0 尚未公开发布，移动端公开下载与外部测试暂未开放。
 
 Windows 继续提供安装程序与便携 ZIP，EXE 尚未进行 Authenticode 签名。Windows 实机验证尚未完成，安装、交互、升级与回退的兼容性仍有待确认。
 

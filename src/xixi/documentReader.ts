@@ -48,10 +48,27 @@ class WorkerFilterFactory {
   destroy() { /* No DOM resources. */ }
 }
 
-function dataURL(bytes: Uint8Array, mime: string) {
-  let binary = ''
-  for (let offset = 0; offset < bytes.length; offset += 8192) binary += String.fromCharCode(...bytes.subarray(offset, offset + 8192))
-  return `data:${mime};base64,${btoa(binary)}`
+/** Async FileReader keeps a 200 MiB document from being assembled into one
+ * long binary string. Offline non-DOM hosts (tests) fall back to Base64 chunks
+ * encoded on 3-byte boundaries, so concatenation stays canonical and bounded. */
+async function dataURL(bytes: Uint8Array<ArrayBuffer>, mime: string): Promise<string> {
+  if (typeof FileReader !== 'undefined') {
+    const blob = new Blob([bytes], { type: mime })
+    return await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onload = () => typeof reader.result === 'string' ? resolve(reader.result) : reject(new Error('文档读取失败，请重新选择'))
+      reader.onerror = reader.onabort = () => reject(new Error('文档读取失败，请重新选择'))
+      reader.readAsDataURL(blob)
+    })
+  }
+  const chunks: string[] = []
+  for (let offset = 0; offset < bytes.length; offset += 3 * 8192) {
+    const chunk = bytes.subarray(offset, offset + 3 * 8192)
+    let binary = ''
+    for (let index = 0; index < chunk.length; index += 8192) binary += String.fromCharCode(...chunk.subarray(index, index + 8192))
+    chunks.push(btoa(binary))
+  }
+  return `data:${mime};base64,${chunks.join('')}`
 }
 
 function checkText(sections: DocumentSection[]) {
@@ -258,7 +275,7 @@ async function readPdf(bytes: Uint8Array, progress: Progress): Promise<ParsedDoc
             if (blob.type !== 'image/jpeg' || image[0] !== 0xff || image[1] !== 0xd8) throw new Error('PDF 页面图像未能生成 JPEG，请重新选择文件')
             imageBytes += image.byteLength
             if (imageBytes > DOCUMENT_MAX_IMAGE_BYTES) throw new Error('PDF 页图像合计过大，请按章节拆分后上传')
-            section.image = { mime: 'image/jpeg', size: image.byteLength, data: dataURL(image, 'image/jpeg') }
+            section.image = { mime: 'image/jpeg', size: image.byteLength, data: await dataURL(image, 'image/jpeg') }
             warnings.add('图像页保留原页 JPEG（最长边至多 1800px）；未执行 OCR，需模型读取，不清晰内容必须说明')
           } finally { canvas.width = canvas.height = 1 }
         }
@@ -284,5 +301,5 @@ export async function readDocument(file: File, progress: Progress = () => {}): P
   if (bytes.byteLength !== file.size) throw new Error('文档附件大小不一致，请重新选择')
   inspectDocument(bytes, format)
   const document = format === 'pdf' ? await readPdf(bytes, progress) : format === 'docx' ? await readWord(bytes, progress) : await readSheets(bytes, format, progress)
-  return { kind: 'document', name: file.name.slice(0, 160), mime: DOCUMENT_MIME[format], size: bytes.byteLength, data: dataURL(bytes, DOCUMENT_MIME[format]), document }
+  return { kind: 'document', name: file.name.slice(0, 160), mime: DOCUMENT_MIME[format], size: bytes.byteLength, data: await dataURL(bytes, DOCUMENT_MIME[format]), document }
 }

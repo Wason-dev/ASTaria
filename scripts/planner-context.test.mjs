@@ -34,7 +34,7 @@ test('an occupied evening window carries the activity past the next math lesson'
   assert.deepEqual(study.remaining, [])
   assert.equal(study.occupied.total, 1)
   assert.equal(study.occupied.truncated, false)
-  assert.deepEqual(study.occupied.items[0], { id: 'robot-plan', taskId: 'robot', title: '机器人社新生第一次活动', kind: 'plan', start: '18:00', end: '20:00', location: '' })
+  assert.deepEqual(study.occupied.items[0], { id: 'robot-plan', taskId: 'robot', title: '机器人社新生第一次活动', kind: 'plan', start: '18:00', end: '20:00', location: '', schedulingClass: 'task' })
   const preview = nextSchedule(s, tasks, DATE, { localDate: DATE, localMinute: '16:00' })
   assert.deepEqual(preview.items.map(item => item.title), ['数学', '机器人社新生第一次活动'])
   assert.equal(preview.total, 2)
@@ -146,4 +146,59 @@ test('schedule previews report complete counts beyond the several visible entrie
   assert.ok(units(tiny) <= 64)
   assert.equal(tiny.total, 12)
   assert.equal(tiny.truncated, true)
+})
+
+test('plan rows keep their real free-time source while courses stay unclassified', () => {
+  const freeTask = task('free-math', { title: '数学', freeTimeGoalId: 'goal-1' })
+  const plainTask = task('plain-math', { title: '数学' })
+  const s = evening({ blocks: [block('free-plan', 'free-math', '18:00', '18:25'), block('plain-plan', 'plain-math', '18:30', '19:00')] })
+  s.routines.push(routine('break-inside', 'break', '19:10', '19:20', { title: '休息' }))
+  const tasks = [freeTask, plainTask], before = structuredClone(s)
+  const study = availabilityWindows(s, tasks, DATE, at('16:00:00')).items.find(item => item.id === 'study')
+  const freeRow = study.occupied.items.find(item => item.id === 'free-plan')
+  const plainRow = study.occupied.items.find(item => item.id === 'plain-plan')
+  // The titles are identical; only the stored freeTimeGoalId separates them.
+  assert.equal(freeRow.title, '数学')
+  assert.equal(plainRow.title, '数学')
+  assert.equal(freeRow.schedulingClass, 'free-time')
+  assert.equal(freeRow.priorityScope, 'within-free-time')
+  assert.equal(freeRow.freeTimeGoalId, 'goal-1')
+  assert.equal(plainRow.schedulingClass, 'task')
+  assert.equal(plainRow.freeTimeGoalId, undefined)
+  assert.equal(plainRow.priorityScope, undefined)
+  // Non-plan rows (courses, breaks) are never labelled as a task block.
+  const breakRow = study.occupied.items.find(item => item.id === 'break-inside')
+  assert.equal(breakRow.kind, 'break')
+  assert.equal(Object.hasOwn(breakRow, 'schedulingClass'), false)
+  assert.equal(Object.hasOwn(breakRow, 'freeTimeGoalId'), false)
+  // Adding the source label does not change capacity or remaining time.
+  assert.equal(study.freeMinutes, 55)
+  assert.equal(study.remainingMinutes, 55)
+  const preview = nextSchedule(s, tasks, DATE, { localDate: DATE, localMinute: '16:00' })
+  const plans = preview.items.filter(item => item.kind === 'plan')
+  assert.deepEqual(plans.map(item => [item.title, item.taskId, item.schedulingClass]), [
+    ['数学', 'free-math', 'free-time'], ['数学', 'plain-math', 'task'],
+  ])
+  assert.equal(preview.total, 4)
+  assert.equal(Object.hasOwn(preview.items.find(item => item.kind === 'class'), 'schedulingClass'), false)
+  assert.deepEqual(s, before)
+})
+
+test('derived timed rows keep the free-time source without changing occupancy', () => {
+  const s = state({ routines: [routine('study', 'available', '18:00', '20:00', { title: '晚自习' })] })
+  const freeTask = task('timed-free', { title: '数学', freeTimeGoalId: 'goal-2', startAt: `${DATE}T18:00:00+08:00`, estimateMin: 30 })
+  const plainTask = task('timed-plain', { title: '数学', startAt: `${DATE}T19:00:00+08:00`, estimateMin: 30 })
+  const freeView = availabilityWindows(s, [freeTask], DATE, at('16:00:00'))
+  const freeRow = freeView.items[0].occupied.items[0]
+  assert.equal(freeRow.id, 'task:timed-free')
+  assert.equal(freeRow.taskId, 'timed-free')
+  assert.equal(freeRow.schedulingClass, 'free-time')
+  assert.equal(freeRow.freeTimeGoalId, 'goal-2')
+  assert.equal(freeView.items[0].freeMinutes, 90)
+  const plainView = availabilityWindows(s, [plainTask], DATE, at('16:00:00'))
+  const plainRow = plainView.items[0].occupied.items[0]
+  assert.equal(plainRow.id, 'task:timed-plain')
+  assert.equal(plainRow.schedulingClass, 'task')
+  assert.equal(plainRow.freeTimeGoalId, undefined)
+  assert.equal(plainView.items[0].freeMinutes, 90)
 })

@@ -1,0 +1,97 @@
+{
+  "source": "ASTaria BlackHoleRenderer native 4K / Ultra / Float32 LUT",
+  "fps": 30,
+  "duration": 7,
+  "loop": "1 second tail-to-head crossfade, first frame at source second 1",
+  "assets": [
+    {
+      "file": "landscape-dark-4k-high.webp",
+      "kind": "image",
+      "width": 3840,
+      "height": 2160,
+      "quality": "high",
+      "resolution": "4k",
+      "webpQuality": 96,
+      "bytes": 630386,
+      "sha256": "51778febc535da0a3b93d4f00fba6395a483dc47c396f000fa8e968c80342e13"
+    },
+    {
+      "file": "landscape-dark-1080p-high.mp4",
+      "kind": "video",
+      "width": 1920,
+      "height": 1080,
+      "quality": "high",
+      "resolution": "1080p",
+      "targetMbps": 20,
+      "bytes": 18299332,
+      "sha256": "6e83f62c44b0b29cc3b507d5d66436576798ca2d155b434447fd10b2a56b50f4"
+    },
+    {
+      "file": "landscape-light-4k-high.webp",
+      "kind": "image",
+      "width": 3840,
+      "height": 2160,
+      "quality": "high",
+      "resolution": "4k",
+      "webpQuality": 96,
+      "bytes": 540618,
+      "sha256": "d926b469f84c977fa165d1a131bda5f878dfb882334f22a86bed6f01013e3c88"
+    },
+    {
+      "file": "landscape-light-1080p-high.mp4",
+      "kind": "video",
+      "width": 1920,
+      "height": 1080,
+      "quality": "high",
+      "resolution": "1080p",
+      "targetMbps": 20,
+      "bytes": 18013767,
+      "sha256": "31855bfbf800c21d1b7467f25e691c3ed34ee1fb1be40b2fd30c4ee27436bbd0"
+    },
+    {
+      "file": "portrait-dark-4k-high.webp",
+      "kind": "image",
+      "width": 2160,
+      "height": 3840,
+      "quality": "high",
+      "resolution": "4k",
+      "webpQuality": 96,
+      "bytes": 581896,
+      "sha256": "6cbe5127f9352cee88ad1b4ce91c49f4627e25101fcd3d078d4aa6f7899b6b88"
+    },
+    {
+      "file": "portrait-dark-1080p-high.mp4",
+      "kind": "video",
+      "width": 1080,
+      "height": 1920,
+      "quality": "high",
+      "resolution": "1080p",
+      "targetMbps": 20,
+      "bytes": 18448462,
+      "sha256": "5e52f1b5dd43a252a23d4fb5a791dff4605f48deefce915ddf6df6a4fd27fae8"
+    },
+    {
+      "file": "portrait-light-4k-high.webp",
+      "kind": "image",
+      "width": 2160,
+      "height": 3840,
+      "quality": "high",
+      "resolution": "4k",
+      "webpQuality": 96,
+      "bytes": 476270,
+      "sha256": "794fe7e3bf200d63c7af6cae65d0bd37c2093d8365064fe3535867472df5cc1d"
+    },
+    {
+      "file": "portrait-light-1080p-high.mp4",
+      "kind": "video",
+      "width": 1080,
+      "height": 1920,
+      "quality": "high",
+      "resolution": "1080p",
+      "targetMbps": 20,
+      "bytes": 18061123,
+      "sha256": "bf77628cf88e45745bdbb166fa3188985f8549d7cb7bc0597687469569367e6a"
+    }
+  ],
+  "distribution": "bundled-1080p-video-4k-still"
+}

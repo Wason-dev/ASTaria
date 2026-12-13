@@ -12,22 +12,22 @@
 .workbench .wb-task-detail { color: #55616b }
 
 /* B: a small pointer-following edge glint, with C's restrained reading wash. */
-.workbench :is(.wb-task,.wb-brief,.wb-focus-main,.wb-xixi,.wb-watch-related button,.wb-ddl-select,.wb-icon-button,.wb-tool,.wb-action,.wb-secondary,.wb-brief-start,.wb-ddl-fold-toggle)::before {
+.workbench :is(.wb-task,.wb-brief,.wb-focus-main,.wb-xixi,.wb-watch-related button,.wb-ddl-select,.wb-icon-button,.wb-tool,.wb-action,.wb-secondary,.wb-brief-start,.wb-ddl-fold-toggle,.wb-focus-steps,.wb-briefing-panel)::before {
   content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; opacity: 0; z-index: 2;
   background: radial-gradient(circle 120px at var(--wb-pointer-x, 50%) var(--wb-pointer-y, 50%), rgb(255 255 255 / .30), transparent 72%);
   transition: opacity 180ms ease;
 }
-.workbench :is(.wb-task,.wb-brief,.wb-focus-main,.wb-xixi,.wb-watch-related button,.wb-ddl-select,.wb-icon-button,.wb-tool,.wb-action,.wb-secondary,.wb-brief-start,.wb-ddl-fold-toggle)[data-hovered=true]::before { opacity: 1 }
-.workbench :is(.wb-task,.wb-brief,.wb-focus-main,.wb-xixi,.wb-watch-related button,.wb-ddl-select,.wb-icon-button,.wb-tool,.wb-action,.wb-secondary,.wb-brief-start,.wb-ddl-fold-toggle)::after {
+.workbench :is(.wb-task,.wb-brief,.wb-focus-main,.wb-xixi,.wb-watch-related button,.wb-ddl-select,.wb-icon-button,.wb-tool,.wb-action,.wb-secondary,.wb-brief-start,.wb-ddl-fold-toggle,.wb-focus-steps,.wb-briefing-panel)[data-hovered=true]::before { opacity: 1 }
+.workbench :is(.wb-task,.wb-brief,.wb-focus-main,.wb-xixi,.wb-watch-related button,.wb-ddl-select,.wb-icon-button,.wb-tool,.wb-action,.wb-secondary,.wb-brief-start,.wb-ddl-fold-toggle,.wb-focus-steps,.wb-briefing-panel)::after {
   content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; z-index: 3; opacity: 0;
   padding: 1px; background: radial-gradient(circle 90px at var(--wb-pointer-x, 50%) var(--wb-pointer-y, 50%), rgb(255 255 255 / .80), rgb(209 181 127 / .42) 35%, transparent 75%);
   mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0); mask-composite: exclude; transition: opacity 180ms ease;
 }
-.workbench :is(.wb-task,.wb-brief,.wb-focus-main,.wb-xixi,.wb-watch-related button,.wb-ddl-select,.wb-icon-button,.wb-tool,.wb-action,.wb-secondary,.wb-brief-start,.wb-ddl-fold-toggle)[data-hovered=true]::after { opacity: 1 }
-.workbench :is(.wb-task,.wb-brief,.wb-focus-main,.wb-xixi,.wb-watch-related button,.wb-ddl-select,.wb-icon-button,.wb-tool,.wb-action,.wb-secondary,.wb-brief-start,.wb-ddl-fold-toggle) { position: relative }
-.workbench :is(.wb-task,.wb-brief,.wb-focus-main,.wb-xixi,.wb-watch-related button,.wb-ddl-select,.wb-icon-button,.wb-tool,.wb-action,.wb-secondary,.wb-brief-start,.wb-ddl-fold-toggle) > :is(.wb-glass-content,.wb-task-body) { position: relative; z-index: 4 }
+.workbench :is(.wb-task,.wb-brief,.wb-focus-main,.wb-xixi,.wb-watch-related button,.wb-ddl-select,.wb-icon-button,.wb-tool,.wb-action,.wb-secondary,.wb-brief-start,.wb-ddl-fold-toggle,.wb-focus-steps,.wb-briefing-panel)[data-hovered=true]::after { opacity: 1 }
+.workbench :is(.wb-task,.wb-brief,.wb-focus-main,.wb-xixi,.wb-watch-related button,.wb-ddl-select,.wb-icon-button,.wb-tool,.wb-action,.wb-secondary,.wb-brief-start,.wb-ddl-fold-toggle,.wb-focus-steps,.wb-briefing-panel) { position: relative }
+.workbench :is(.wb-task,.wb-brief,.wb-focus-main,.wb-xixi,.wb-watch-related button,.wb-ddl-select,.wb-icon-button,.wb-tool,.wb-action,.wb-secondary,.wb-brief-start,.wb-ddl-fold-toggle,.wb-focus-steps,.wb-briefing-panel) > :is(.wb-glass-content,.wb-task-body) { position: relative; z-index: 4 }
 .workbench .wb-ddl-select > * { position: relative; z-index: 4 }
-.workbench :is(.wb-task,.wb-brief,.wb-focus-main,.wb-xixi,.wb-watch-related button,.wb-ddl-select,.wb-icon-button,.wb-tool,.wb-action,.wb-secondary,.wb-brief-start,.wb-ddl-fold-toggle):focus-visible { outline: 1px solid #93784c9c; outline-offset: 2px }
+.workbench :is(.wb-task,.wb-brief,.wb-focus-main,.wb-xixi,.wb-watch-related button,.wb-ddl-select,.wb-icon-button,.wb-tool,.wb-action,.wb-secondary,.wb-brief-start,.wb-ddl-fold-toggle,.wb-focus-steps,.wb-briefing-panel):focus-visible { outline: 1px solid #93784c9c; outline-offset: 2px }
 
 /* Compact icon actions carry their meaning in a tooltip without adding a text row. */
 .workbench .wb-icon-button { position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-width: 26px; min-height: 26px; border-radius: 8px; isolation: isolate }
@@ -78,6 +78,28 @@
 .workbench .wb-reason-toggle.wb-icon-button > .wb-icon { width: 13px; height: 13px; stroke-width: 1.6 }
 .workbench .wb-reason-toggle.wb-icon-button > .wb-icon { position: relative; z-index: 4 }
 .p0 .workbench .wb-reason-toggle.wb-icon-button:focus-visible { outline: 2px solid #93784c; outline-offset: 3px }
+/* One small measured-glass circle: material follows the workbench appearance,
+   so no solid fill is painted on the disclosure button itself. */
+.p0 .workbench .wb-reason-toggle.wb-icon-button { background: transparent; box-shadow: none }
+.p0 .workbench .wb-reason-toggle.wb-icon-button:enabled:hover { color: #5b4524 }
+.p0 .workbench .wb-reason-toggle.wb-icon-button[aria-expanded=true] { color: #7b592c }
+.p0 .workbench .wb-reason-toggle.wb-icon-button:disabled { opacity: .55; cursor: default }
+/* The measured-glass host is a direct span child, so the legacy decorative
+   `> span { width: 9px }` rule must not squeeze it into a sliver. Absolute
+   inset + auto size keeps the material filling the 26px circle at every
+   pointer size (the coarse rule only changes the inset). */
+.workbench .wb-reason-toggle.wb-icon-button > .home-glass-measure { width: auto; height: auto; border-radius: 50% }
+/* The tooltip keeps the light-glass family; the material blur follows the
+   current appearance instead of hard-coding a third default. */
+.p0 .workbench .wb-reason-toggle.wb-icon-button .wb-tooltip {
+  background-color: rgb(250 251 252 / .7);
+  background-image: linear-gradient(120deg, rgb(255 255 255 / .34), transparent 62%);
+  color: #515b64;
+  border-color: #8b7a5d36;
+  box-shadow: 0 5px 14px #3f48521c, inset 0 1px 0 #ffffff9e;
+  -webkit-backdrop-filter: var(--wb-material-blur, none);
+  backdrop-filter: var(--wb-material-blur, none);
+}
 .workbench .wb-icon-button .wb-tooltip { width: max-content; color: #515b64 }
 .wb-background::after { content: ''; position: absolute; inset: 0; pointer-events: none; background-image: linear-gradient(to right, #7891a414 1px, transparent 1px), linear-gradient(to bottom, #7891a414 1px, transparent 1px); background-size: 36px 36px; opacity: .65 }
 @container workbench-content (max-width: 1000px) {
@@ -93,10 +115,16 @@
   .workbench .wb-briefing-panel { padding: 18px }
 }
 @media (pointer: coarse) {
-  .p0 .workbench .wb-reason-toggle.wb-icon-button { width: 44px; height: 44px; min-width: 44px; min-height: 44px; padding: 9px; background-clip: content-box; box-shadow: none }
+  .p0 .workbench .wb-reason-toggle.wb-icon-button { width: 44px; height: 44px; min-width: 44px; min-height: 44px; padding: 9px; box-shadow: none }
+  /* Keep the visible glass and its glint at 26px inside the 44px hit target. */
+  .p0 .workbench .wb-reason-toggle.wb-icon-button > .home-glass-measure { inset: 9px }
+  .p0 .workbench .wb-reason-toggle.wb-icon-button::before,
+  .p0 .workbench .wb-reason-toggle.wb-icon-button::after { inset: 9px }
 }
 @media (prefers-reduced-motion: reduce) {
   .p0 .workbench .wb-reason-toggle.wb-icon-button { transition: none }
-  .workbench :is(.wb-task,.wb-brief,.wb-focus-main,.wb-xixi,.wb-watch-related button,.wb-ddl-select,.wb-icon-button,.wb-tool,.wb-action,.wb-secondary,.wb-brief-start,.wb-ddl-fold-toggle)::before,
-  .workbench :is(.wb-task,.wb-brief,.wb-focus-main,.wb-xixi,.wb-watch-related button,.wb-ddl-select,.wb-icon-button,.wb-tool,.wb-action,.wb-secondary,.wb-brief-start,.wb-ddl-fold-toggle)::after { transition: none }
+  .workbench :is(.wb-task,.wb-brief,.wb-focus-main,.wb-xixi,.wb-watch-related button,.wb-ddl-select,.wb-icon-button,.wb-tool,.wb-action,.wb-secondary,.wb-brief-start,.wb-ddl-fold-toggle,.wb-focus-steps,.wb-briefing-panel)::before,
+  .workbench :is(.wb-task,.wb-brief,.wb-focus-main,.wb-xixi,.wb-watch-related button,.wb-ddl-select,.wb-icon-button,.wb-tool,.wb-action,.wb-secondary,.wb-brief-start,.wb-ddl-fold-toggle,.wb-focus-steps,.wb-briefing-panel)::after { transition: none }
 }
+.home-workspace[data-motion=reduced] .workbench :is(.wb-task,.wb-brief,.wb-focus-main,.wb-xixi,.wb-watch-related button,.wb-ddl-select,.wb-icon-button,.wb-tool,.wb-action,.wb-secondary,.wb-brief-start,.wb-ddl-fold-toggle,.wb-focus-steps,.wb-briefing-panel)::before,
+.home-workspace[data-motion=reduced] .workbench :is(.wb-task,.wb-brief,.wb-focus-main,.wb-xixi,.wb-watch-related button,.wb-ddl-select,.wb-icon-button,.wb-tool,.wb-action,.wb-secondary,.wb-brief-start,.wb-ddl-fold-toggle,.wb-focus-steps,.wb-briefing-panel)::after { transition:none }

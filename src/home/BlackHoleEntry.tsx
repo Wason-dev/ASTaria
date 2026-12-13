@@ -6,6 +6,7 @@ type Props = {
   camera: SceneCamera
   width: number
   height: number
+  origin?: { x: number; y: number }
   visible: boolean
   onEnter: () => void
 }
@@ -15,8 +16,8 @@ type Props = {
  * owns the pixels, so this control only tracks the same frozen camera mapping
  * and never paints a second black-hole surface over it.
  */
-export function BlackHoleEntry({ camera, width, height, visible, onEnter }: Props) {
-  const { cx, cy, radius } = blackHoleEntryGeometry(camera, width, height)
+export function BlackHoleEntry({ camera, width, height, origin, visible, onEnter }: Props) {
+  const { cx, cy, radius } = blackHoleEntryGeometry(camera, width, height, origin)
   const size = radius * 2
   const style = {
     left: cx - radius,

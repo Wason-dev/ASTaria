@@ -1,0 +1,285 @@
+/* Safe areas belong to the viewport shell, not to the black-hole scene. */
+html[data-mobile] .p0 { bottom: auto; height: var(--m-layout-height, 100svh) }
+/* Cover native window growth immediately, before the JS viewport sample lands. */
+html[data-mobile=ios], html[data-mobile=ios] body, html[data-mobile=ios] #root { height:100%; overflow:hidden; background:#050506 }
+html[data-mobile=ios]:has(.p0[data-night=false]), html[data-mobile=ios]:has(.p0[data-night=false]) :is(body,#root) { background:#f8f6f2 }
+html[data-mobile=ios] .p0 { min-height:100% }
+html[data-mobile] .home-workspace {
+  inset: var(--safe-area-inset-top, env(safe-area-inset-top)) var(--safe-area-inset-right, env(safe-area-inset-right)) var(--safe-area-inset-bottom, env(safe-area-inset-bottom)) var(--safe-area-inset-left, env(safe-area-inset-left));
+}
+html[data-mobile] .p0 button { touch-action: manipulation }
+/* Native selection belongs to editable fields and message text, not the
+   surrounding glass, navigation labels or action buttons. */
+html[data-mobile] .p0 { -webkit-user-select:none; user-select:none; -webkit-touch-callout:none; }
+html[data-mobile] .p0 :is(input,textarea,[contenteditable=true],.xixi-markdown,.xixi-reasoning-content) {
+  -webkit-user-select:text; user-select:text; -webkit-touch-callout:default;
+}
+/* Android follows the compact content rhythm. iOS needs 16px editable controls
+   to avoid WebKit zooming the viewport on focus; do not enlarge all platforms. */
+html[data-mobile] .p0 :is(input, textarea, select) { font-size: 14px; line-height: 1.6 }
+html[data-mobile="ios"] .p0 :is(input, textarea, select) { font-size: 16px }
+/* Chat stays close to the 13px message rhythm; native root scrolling is off. */
+html[data-mobile="ios"] .p0 :is(.home-xixi textarea,.wb-input-textarea,.xixi-settings input,.xixi-settings textarea) { font-size:14px }
+@supports (-webkit-touch-callout: none) {
+  html[data-mobile="preview"] .p0 :is(input, textarea, select) { font-size: 16px }
+}
+html[data-mobile] .xixi-conversation { font-size: 13px; line-height: 1.7 }
+html[data-mobile] .xixi-markdown :is(h1,h2,h3,h4,h5,h6) { margin: 10px 0 5px; font-size: 14px; line-height: 1.55; font-weight: 550 }
+html[data-mobile] .xixi-markdown :is(h4,h5,h6) { font-size: 13px }
+html[data-mobile] .p0 textarea { -webkit-user-select: text; user-select: text }
+html[data-mobile] .home-brand { min-height: 44px }
+html[data-mobile] .home-menu button { min-height: 44px }
+html[data-mobile] .home-menu-list { padding-block:0; }
+html[data-mobile] .home-nav { top:0; }
+html[data-mobile] .home-workspace { --workspace-content-top:52px; }
+@media (max-width: 600px) {
+  html[data-mobile] .home-workspace .planner .workspace-heading { grid-template-columns: minmax(0, 1fr) auto }
+  html[data-mobile] .home-workspace header.workspace-heading > .workspace-heading-copy { flex-direction: column; align-items: flex-start; gap: 2px; min-width: 0 }
+  html[data-mobile] .home-workspace header.workspace-heading > .workspace-heading-copy > .workspace-heading-description { width: 100%; min-width: 0; white-space: normal; overflow-wrap: anywhere; font-size: 11px; line-height: 16px }
+  /* The expanded navigation owns the narrow top row. The date returns when
+     the menu closes, so its hit area cannot cover the last menu action. */
+  html[data-mobile] .home-nav[data-menu-open="true"] { --home-clock-space: 0px }
+  html[data-mobile] .home-workspace:has(.home-nav[data-menu-open="true"]) > .home-clock { opacity: 0; pointer-events: none }
+  html[data-mobile] .home-workspace .xixi-settings-scroll { top: 52px; padding: 6px 14px 32px }
+  html[data-mobile] .xixi-settings-page-header { margin-bottom: 10px }
+  html[data-mobile] .xixi-settings-shell { padding: 10px 14px 16px }
+  html[data-mobile] .xixi-settings-content > section:first-child { padding-top: 0 }
+  html[data-mobile] .xixi-settings-tabs { display: flex; flex-wrap: wrap; overflow: visible; gap: 4px; padding-bottom: 8px }
+  html[data-mobile] .xixi-settings-tabs button { flex: 0 0 calc((100% - 8px) / 3); min-width: 0; min-height: 44px; padding: 6px 4px; text-align: center }
+  html[data-mobile] .xixi-model-input-action { align-items: stretch }
+  html[data-mobile] .xixi-model-input-action input { min-width: 0; width: 0; }
+  html[data-mobile] .xixi-model-input-action button { padding-inline: 10px; }
+}
+@media (max-width: 600px) and (min-height: 600px) {
+  /* Keep the task and its measured chat launch below the bright accretion
+     disk. The existing morph uses this element's measured bottom edge. */
+  html[data-mobile] .home-current { top: calc(100% - 196px) }
+}
+.mobile-startup-error {
+  min-height: 100dvh; display: flex; flex-direction: column; justify-content: center; align-items: center;
+  gap: 16px; padding: 28px; box-sizing: border-box; background: #050506; color: #eeeae3;
+  font-family: Inter, "Helvetica Neue", "PingFang SC", sans-serif;
+}
+.mobile-startup-error h1 { font-size: 22px; font-weight: 500; margin: 0 }
+.mobile-startup-error p { font-size: 14px; line-height: 1.7; color: #bcc0c7; max-width: 360px; margin: 0 }
+.mobile-startup-error button { border: 1px solid #e1ded526; border-radius: 10px; padding: 12px 20px; background: transparent; color: #d5bb8b; font: inherit }
+
+/* Phone composition uses the original ASTaria components, type and motion. */
+html[data-mobile] .home-workspace {
+  --m-text: var(--p0-fg); --m-muted: var(--p0-muted); --m-accent:#d5bb8b; --m-line:var(--p0-line);
+  --m-chat-min-top:var(--home-chat-end-top,52px);
+  --m-surface:rgb(8 10 14 / .5); --m-safe-top:var(--safe-area-inset-top,env(safe-area-inset-top,0px)); --m-safe-bottom:var(--safe-area-inset-bottom,env(safe-area-inset-bottom,0px));
+}
+html[data-mobile] .home-workspace[data-theme=light] { --m-accent:#927443; --m-surface:rgb(250 251 252 / .65) }
+html[data-mobile] .p0 .home-notification[data-empty=true] { display:none }
+/* The notification shares the footer with the slogan. Desktop's raised
+   15–18px anchor reaches into the expanded mobile conversation. */
+html[data-mobile] .p0 .home-notification {
+  bottom:0;
+  max-width:min(240px,calc(100% - 2 * var(--home-left) - 112px));
+}
+html[data-mobile] .p0 .home-notification-content { min-width:0 }
+html[data-mobile] .p0-whisper { bottom:calc(5px + var(--safe-area-inset-bottom,env(safe-area-inset-bottom,0px))) }
+html[data-mobile-keyboard=open] .p0-whisper,
+html[data-mobile-keyboard=open] .home-notification,
+html[data-mobile] .home-workspace:not([data-page=home]) .home-notification { display:none }
+/* Once the original morph has opened, continuously fit its foreground to the
+   visible viewport. No 120px keyboard threshold, second easing or camera reset. */
+html[data-mobile]:not([data-mobile-viewport^=native-]) .home-workspace[data-chat-open=true] .home-morph[data-progress="1.000"] {
+  --m-chat-available:calc(var(--m-visible-height,100svh) - var(--m-safe-top,0px));
+  --m-chat-top:max(var(--m-chat-min-top),calc(var(--home-chat-end-top) - var(--m-keyboard-inset,0px) / 2));
+  top:calc(var(--m-visible-offset-top,0px) + var(--m-chat-top))!important;
+  height:max(0px,min(var(--home-chat-end-height),calc(var(--m-chat-available) - var(--m-chat-top) - 12px)))!important;
+}
+/* One geometry owner throughout the morph, keyboard motion and reversal.
+   Native samples are current animation frames; never animate them a second time. */
+html[data-mobile-viewport^=native-] .home-workspace .home-morph {
+  --m-chat-available:calc(var(--m-visible-height,100svh) - var(--m-safe-top,0px));
+  --m-chat-top:max(var(--m-chat-min-top),min(var(--home-chat-end-top),calc(var(--m-chat-available) - var(--home-chat-end-height) - 12px)));
+  --m-chat-height:max(0px,min(var(--home-chat-end-height),calc(var(--m-chat-available) - var(--m-chat-top) - 12px)));
+  top:calc(var(--home-chat-start-top) + (var(--home-keyboard-top,var(--m-chat-top)) - var(--home-chat-start-top)) * var(--home-chat-progress))!important;
+  height:calc(38px + (var(--home-keyboard-height,var(--m-chat-height)) - 38px) * var(--home-chat-progress))!important;
+  transition:none;
+}
+/* The outer glass morph clips a stable transcript. Its long message list
+   must not relayout at each interpolated height of the opening pill. */
+html[data-mobile] .home-morph .home-deck {
+  bottom:auto; height:var(--home-keyboard-height,var(--home-chat-end-height));
+}
+html[data-mobile] .p0 :is(.xixi-settings-scroll,.free-time-scroll,.wb-scroll) { bottom:auto; height:calc(var(--m-visible-height,var(--m-layout-height,100svh)) - var(--workspace-content-top) - 14px - var(--safe-area-inset-top,0px)); }
+html[data-mobile] .p0 :is(.tti-dialog,.ics-import,.pl-dialog,.home-task-dialog) { max-height:calc(var(--m-visible-height,100svh) - 32px); }
+html[data-mobile] .home-workspace[data-page=settings] > .home-scene-ui,
+html[data-mobile] .home-workspace[data-page=settings] > .workbench,
+html[data-mobile] .home-workspace[data-page=settings] > .planner { visibility:hidden; pointer-events:none }
+/* Each foreground samples the universe, never another page's text. */
+.home-workspace[data-import-open=true] > :is(.home-nav,.home-clock,.home-notification,.home-scene-ui,.workbench,.planner,.free-time-page,.xixi-settings,.first-run),
+.home-workspace:has(.planner[data-modal-open=true]) > :is(.home-nav,.home-clock,.home-notification) { visibility:hidden!important; pointer-events:none!important }
+@media(max-width:600px) {
+  html[data-mobile] .home-nav { --home-clock-space:0px }
+  html[data-mobile] .home-menu { max-width:calc(100vw - 2 * var(--home-left) - var(--home-brand-width) - 20px); }
+  html[data-mobile] .home-workspace .workspace-heading-description { display:none }
+  html[data-mobile] .p0 .workspace-heading h1 { font-size:22px; font-weight:400; }
+  html[data-mobile] .home-workspace .xixi-settings-tabs { display:flex; flex-wrap:nowrap; overflow-x:auto; gap:3px }
+  html[data-mobile] .home-workspace .xixi-settings-tabs button { flex:0 0 auto; min-height:36px; padding:5px 10px; }
+  html[data-mobile] .p0 .xixi-settings-shell { padding:14px 16px 20px }
+  html[data-mobile] .free-time-page .free-time-layout { display:flex; flex-direction:column; }
+  html[data-mobile] .free-time-page .free-time-goal-list { grid-template-columns:1fr }
+  html[data-mobile] .free-time-page .free-time-pane-heading { gap:10px }
+  html[data-mobile] .free-time-page .free-time-wish-entry { margin-bottom:12px }
+}
+@media(prefers-reduced-motion:reduce) { html[data-mobile] .home-workspace * { scroll-behavior:auto } }
+/* The brand menu is a foreground layer. It never takes height from the active
+   workspace or moves its reading position. */
+html[data-mobile] :is(.wb-scroll,.xixi-settings-scroll,.free-time-viewport,.mobile-schedule-workspace) { transition-property:opacity,visibility; transition-duration:220ms,0s; transition-timing-function:ease,linear; }
+/* Incoming sampling ancestors must be opaque on their FIRST visible frame.
+   Only existing ink/tint/rim animations may ease in. Outgoing fades stay finite. */
+html[data-mobile] .home-workspace :is(.workbench,.free-time-page)[data-active=true] :is(.wb-scroll,.free-time-viewport),
+html[data-mobile] .home-workspace[data-page=settings] .xixi-settings:not([data-closing=true]) .xixi-settings-scroll,
+html[data-mobile] .home-workspace .mobile-schedule-workspace[data-active=true] { opacity:1; transition:none; }
+html[data-mobile] .mobile-schedule-workspace[data-active=true] :is(.m-calendar-heading,.m-calendar-body-content) { animation:mobile-workspace-ink-in 300ms cubic-bezier(.16,.8,.25,1) backwards; }
+@keyframes mobile-workspace-ink-in { from { opacity:0; transform:translateY(9px); } to { opacity:1; transform:none; } }
+@media(prefers-reduced-motion:reduce) { html[data-mobile] .mobile-schedule-workspace[data-active=true] :is(.m-calendar-heading,.m-calendar-body-content) { animation:none; } }
+html[data-mobile] .home-workspace[data-motion=reduced] .mobile-schedule-workspace[data-active=true] :is(.m-calendar-heading,.m-calendar-body-content) { animation:none; }
+/* A retained home's animated children have inline visibility. Cover the whole
+   foreground tree on other pages so no label can leak through their glass. */
+html[data-mobile] .home-workspace:not([data-page=home]) > .home-scene-ui,
+html[data-mobile] .home-workspace:not([data-page=home]) > .home-scene-ui * { visibility:hidden!important; pointer-events:none!important; }
+
+html[data-mobile] .free-time-mobile-views { display:flex; width:max-content; max-width:100%; border:1px solid var(--ft-line); border-radius:999px; padding:3px; margin:0 0 12px; }
+html[data-mobile] .free-time-page .free-time-metrics { display:none }
+html[data-mobile] .free-time-page .free-time-header { min-height:48px; padding-bottom:10px }
+html[data-mobile] .free-time-page:not([data-mobile-view=wishes]) .free-time-wish-entry { display:none }
+html[data-mobile] .free-time-page[data-mobile-view=plans] .free-time-goals { display:none }
+html[data-mobile] .free-time-page:not([data-mobile-view=plans]) .free-time-plan { display:none }
+html[data-mobile] .free-time-page .free-time-goals>.free-time-pane-content>.free-time-pane-heading>.free-time-tabs { display:none }
+html[data-mobile] .free-time-page:not([data-mobile-view=wishes]) .free-time-layout { gap:0 }
+html[data-mobile] .free-time-viewport { bottom:auto;height:calc(var(--m-visible-height,var(--m-layout-height,100svh)) - var(--workspace-content-top) - 14px - var(--safe-area-inset-top,0px)); }
+/* One phone workspace material. The goals pane is the spacing/contrast anchor;
+   lazy page CSS must not introduce another veil or brighter reading plate. */
+html[data-mobile] .home-workspace {
+  --m-panel-rgb:8 10 14; --m-panel-tint:.20; --m-scene-fill:rgb(5 7 10 / .6);
+  --mobile-glass-fill:rgb(var(--m-panel-rgb) / var(--m-panel-tint));
+  --m-panel-radius:20px; --m-panel-padding:16px;
+  --m-body-size:13px; --m-label-size:12px; --m-meta-size:11px; --m-section-size:14px;
+}
+html[data-mobile] .home-workspace[data-theme=light] {
+  --m-panel-rgb:250 251 252; --m-scene-fill:rgb(252 253 255 / .65);
+}
+html[data-mobile] .home-workspace[data-glass-tone=dark] { --m-panel-tint:.62; }
+/* Preserve the established dark-glass fill. Light clear glass adjusts only
+   sampled light in GlassSurface, never adds a colored overlay. */
+html[data-mobile] .home-workspace[data-chat-open=true][data-glass-tone=dark] .home-morph[data-chat-glass=clear] {
+  --mobile-glass-fill:rgb(var(--m-panel-rgb) / calc(var(--m-panel-tint) + .04 * var(--home-chat-progress,0)));
+}
+.mobile-workspace-scene { position:absolute; inset:0; pointer-events:none; background:var(--m-scene-fill); visibility:hidden; }
+/* The scene continues behind system icons; only interactive content is inset. */
+html[data-mobile] .mobile-workspace-scene { inset:calc(-1 * var(--safe-area-inset-top,env(safe-area-inset-top,0px))) calc(-1 * var(--safe-area-inset-right,env(safe-area-inset-right,0px))) calc(-1 * var(--safe-area-inset-bottom,env(safe-area-inset-bottom,0px))) calc(-1 * var(--safe-area-inset-left,env(safe-area-inset-left,0px))); }
+html[data-mobile] .home-workspace:not([data-page=home]) > .mobile-workspace-scene { visibility:visible; }
+.mobile-workspace-scene::after { content:''; position:absolute; inset:0; opacity:.25; background-image:linear-gradient(#c0c5ce0c 1px,transparent 1px),linear-gradient(90deg,#c0c5ce0c 1px,transparent 1px); background-size:32px 32px; }
+.home-workspace[data-grid=false] > .mobile-workspace-scene::after { display:none; }
+html[data-mobile] .p0 .home-workspace:not([data-page=home])[data-theme]::before { content:none; }
+html[data-mobile] .p0 .home-workspace :is(.wb-background,.free-time-background,.xixi-settings-background) { display:none; }
+html[data-mobile] .p0 .home-workspace[data-theme] :is(.workbench,.free-time-page,.xixi-settings,.mobile-schedule-workspace) .home-glass-measure > .home-glass-surface,
+html[data-mobile] .p0 .home-workspace[data-theme] .home-menu > .home-glass-measure > .home-glass-surface,
+html[data-mobile] .p0 .home-workspace[data-chat-open=true] .home-morph > .home-glass-surface {
+  background:rgb(var(--m-panel-rgb) / var(--m-panel-tint));
+}
+html[data-mobile] .p0 .home-workspace :is(.wb-glass,.free-time-pane,.xixi-settings-panel,.m-calendar-body) { border-radius:var(--m-panel-radius); }
+/* Touch scrolling remains available without rails over the glass surfaces. */
+html[data-mobile], html[data-mobile] * { scrollbar-width:none!important; }
+html[data-mobile]::-webkit-scrollbar, html[data-mobile] *::-webkit-scrollbar { display:none!important; width:0!important; height:0!important; }
+html[data-mobile] .p0 .home-workspace .wb-briefing-panel { padding:var(--m-panel-padding); }
+html[data-mobile] .p0 .home-workspace .wb-briefing-content { padding:0; }
+html[data-mobile] .p0 .home-workspace :is(.free-time-pane-content,.xixi-settings-shell) { padding-inline:var(--m-panel-padding); }
+html[data-mobile] .p0 .home-workspace :is(.workbench,.free-time-page,.xixi-settings,.m-calendar) { font-size:var(--m-body-size); }
+html[data-mobile] .p0 .home-workspace :is(.wb-brief-message h3,.free-time-pane-heading h3,.m-calendar-day-heading h2,.xixi-settings h3) { font-size:var(--m-section-size); line-height:1.6; font-weight:500; }
+html[data-mobile] .p0 .home-workspace :is(.wb-brief-start,.wb-action,.free-time-primary,.free-time-secondary,.xixi-settings button,.m-calendar-button,.m-calendar-return-week) { font-size:var(--m-label-size); }
+html[data-mobile] .p0 .home-workspace .xixi-settings :is(.xixi-settings-actions button,.xixi-file-label) { border-radius:999px; }
+html[data-mobile] .p0 .home-workspace .workbench { --wb-line:var(--m-line); }
+html[data-mobile] .p0 .home-workspace .free-time-page { --ft-line:var(--m-line); }
+html[data-mobile] .p0 .home-workspace .xixi-settings { --settings-line:var(--m-line); }
+@media(max-width:600px) {
+  html[data-mobile] .wb-today-metrics { display:none }
+  html[data-mobile] .wb-overview-heading { min-height:42px; margin-bottom:12px; }
+  html[data-mobile] .wb-briefing-content { padding:16px; }
+  html[data-mobile] .home-workspace .wb-briefing-content :is(p,strong) { font-size:13px; line-height:1.7; }
+}
+
+/* Touch controls cannot depend on hover for their readable state. Keep the
+   existing materials; separate the ink from bright scene details instead. */
+html[data-mobile] .home-workspace { --m-chat-secondary:#d9dce1; --m-chat-text-shadow:none; --m-chat-icon-shadow:none; }
+html[data-mobile] .home-workspace[data-theme=light] { --m-chat-secondary:#4b535e; --m-chat-text-shadow:none; --m-chat-icon-shadow:none; }
+html[data-mobile] .p0 .xixi-message-actions { opacity:1 }
+html[data-mobile] .p0 :is(.xixi-message-actions button,.xixi-reasoning-toggle,.xixi-reasoning-copy,.xixi-reasoning-round>small,.xixi-collection-summary,.xixi-receipt-details,.xixi-stream-status,.xixi-status) { color:var(--m-chat-secondary); text-shadow:var(--m-chat-text-shadow) }
+html[data-mobile] .p0 :is(.xixi-receipt,.xixi-reasoning,.xixi-message-actions) { text-shadow:var(--m-chat-text-shadow) }
+html[data-mobile] .p0 :is(.xixi-message-actions,.xixi-reasoning-copy,.xixi-receipt) svg { filter:var(--m-chat-icon-shadow) }
+
+/* Native dialog boxes own safe-area spacing exactly once. Inner header/footer
+   paddings are ordinary content spacing, so the scroll body gets real room. */
+html[data-mobile] .p0 dialog.import-surface {
+  --m-dialog-top:calc(var(--safe-area-inset-top,env(safe-area-inset-top,0px)) + var(--workspace-content-top,52px));
+  --m-dialog-bottom:max(12px,var(--safe-area-inset-bottom,env(safe-area-inset-bottom,0px)));
+  --m-dialog-height:max(160px,calc(var(--m-visible-height,100dvh) - var(--m-dialog-top) - var(--m-dialog-bottom)));
+  inset:auto; top:calc(var(--m-visible-offset-top,0px) + var(--m-dialog-top));
+  left:max(12px,var(--safe-area-inset-left,0px)); right:max(12px,var(--safe-area-inset-right,0px));
+  margin:0 auto; width:min(920px,calc(100% - 24px)); height:min(720px,var(--m-dialog-height)); max-height:var(--m-dialog-height);
+  border-radius:22px; border-bottom:1px solid var(--import-line);
+}
+html[data-mobile] .p0 dialog.import-surface.m-calendar-sheet {
+  left:max(24px,var(--safe-area-inset-left,0px)); right:max(24px,var(--safe-area-inset-right,0px));
+  width:min(360px,calc(100% - max(24px,var(--safe-area-inset-left,0px)) - max(24px,var(--safe-area-inset-right,0px))));
+  height:auto; max-height:min(600px,var(--m-dialog-height));
+}
+/* Menus and their child forms share a lower, safe viewport anchor. */
+html[data-mobile] .p0 dialog.import-surface.m-calendar-sheet {
+  --m-dialog-top:calc(var(--safe-area-inset-top,env(safe-area-inset-top,0px)) + var(--workspace-content-top,52px) + clamp(16px,4svh,34px));
+}
+html[data-mobile] .p0 .import-surface .import-surface-content { height:100%; min-height:0; max-height:100%; overflow:hidden; }
+html[data-mobile] .p0 .import-surface .import-header { padding:14px 16px 12px; }
+html[data-mobile] .p0 .import-surface .import-footer { padding:12px 16px; }
+html[data-mobile] .p0 .import-surface .import-body { flex:1 1 0; min-height:0; overflow-y:auto; scroll-padding-bottom:20px; padding-bottom:24px; }
+html[data-mobile] .p0 .import-surface .m-calendar-sheet-body { flex:0 1 auto; }
+html[data-mobile] .p0 .m-calendar-sheet .import-surface-content {
+  height:auto; max-height:min(598px,calc(var(--m-dialog-height) - 2px));
+}
+html[data-mobile] .p0 .m-calendar-sheet .m-calendar-sheet-heading { padding:8px 12px; }
+html[data-mobile] .p0 .m-calendar-sheet .m-calendar-sheet-body { padding:8px 12px 12px; }
+html[data-mobile] .p0 .m-calendar-sheet .m-calendar-menu { gap:2px; }
+@media (min-width:748px) {
+  html[data-mobile] .p0 dialog.import-surface {
+    bottom:calc(100dvh - var(--m-visible-offset-top,0px) - var(--m-visible-height,100dvh) + var(--m-dialog-bottom));
+    margin:auto;
+  }
+  html[data-mobile] .p0 dialog.import-surface.m-calendar-sheet { height:fit-content }
+}
+
+/* The home wash covers system insets just like the shared workspace wash.
+   Safe-area padding constrains controls, never the scene's color treatment. */
+html[data-mobile] .p0 .home-workspace[data-page=home][data-theme=light]::before {
+  inset:calc(-1 * var(--safe-area-inset-top,env(safe-area-inset-top,0px))) calc(-1 * var(--safe-area-inset-right,env(safe-area-inset-right,0px))) calc(-1 * var(--safe-area-inset-bottom,env(safe-area-inset-bottom,0px))) calc(-1 * var(--safe-area-inset-left,env(safe-area-inset-left,0px)));
+}
+html[data-mobile] .p0 .xixi-message[data-role=assistant] > span { color:var(--m-chat-secondary); text-shadow:var(--m-chat-text-shadow); }
+html[data-mobile] .p0 .xixi-stream > span small { color:inherit; }
+
+html[data-mobile] .horizon-studio .orbit-heading {
+  top:calc(var(--safe-area-inset-top,env(safe-area-inset-top,0px)) + 20px);
+  left:max(22px,var(--safe-area-inset-left,0px));
+}
+html[data-mobile] .horizon-studio .orbit-footer {
+  bottom:calc(var(--safe-area-inset-bottom,env(safe-area-inset-bottom,0px)) + 16px);
+  left:max(18px,var(--safe-area-inset-left,0px)); right:max(18px,var(--safe-area-inset-right,0px));
+  gap:12px; flex-wrap:wrap;
+}
+html[data-mobile] .horizon-studio .horizon-tools { max-width:100%; gap:4px; }
+html[data-mobile] .horizon-studio .horizon-group-controls { gap:12px; }
+html[data-mobile] .p0 .horizon-studio :is(.horizon-group-controls button,.horizon-fixed>button,.orbit-actions button) {
+  min-height:44px; font-size:13px; padding:10px 12px;
+}
+html[data-mobile] .horizon-studio .orbit-actions { margin-left:auto; gap:10px; }
+html[data-mobile] .p0 .horizon-studio .orbit-actions .orbit-select { min-width:72px; padding:10px 18px; }
+html[data-mobile] .p0 .horizon-browse button { width:44px; height:44px; }
+html[data-mobile] .horizon-studio {
+  --horizon-feedback-bottom:calc(var(--safe-area-inset-bottom,env(safe-area-inset-bottom,0px)) + 30px + var(--horizon-footer-height,44px));
+}
+html[data-mobile] .horizon-studio :is(.orbit-caption,.horizon-detail-hint,.horizon-progress,.orbit-error) { bottom:var(--horizon-feedback-bottom); }
+html[data-mobile] .horizon-studio .horizon-browse { top:min(var(--horizon-browse-y,80%),calc(100% - var(--horizon-feedback-bottom) - 100px)); }

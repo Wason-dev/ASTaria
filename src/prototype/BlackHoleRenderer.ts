@@ -1,6 +1,12 @@
 import * as THREE from 'three'
+import { createGeodesicTexture } from './geodesicSampling'
+import { portraitCameraOffset } from './portraitComposition'
+import { HORIZON_MEDIA_OVERSCAN } from './backgroundMedia'
 import { vertexShader, fragmentShader } from './shaders'
 import { createGeodesicLut } from './geodesics'
+import type { GeodesicLut } from './geodesics'
+import { pageIsHidden, PAGE_ACTIVITY_EVENT } from '../stores/pageActivity.ts'
+import { publishSceneFrame } from '../stores/sceneFrames.ts'
 import { SelectiveBloom } from './postprocessing'
 import { createBinaryTypography } from './binaryTypography'
 import { StarInfall } from './StarInfall'
@@ -22,6 +28,12 @@ export { setStringFlight, getStringFlight, getStringFlightMode } from './stringF
 export type Quality = AdaptiveQuality
 export type QualityMode = Quality | 'auto'
 export type CameraView = 'panorama' | 'interstellar'
+
+/** Android auto mode avoids the desktop Ultra allocation on the first frame.
+ * This is an explicit adaptive-quality policy, not a lossless optimization. */
+function initialAutoQuality(): Quality {
+  return typeof document !== 'undefined' && document.documentElement.dataset.mobile === 'android' ? 'high' : 'ultra'
+}
 
 export interface RenderStats {
   fps: number
@@ -90,19 +102,6 @@ let cachedGeodesics: ReturnType<typeof createGeodesicLut> | undefined
 function getGeodesics() {
   cachedGeodesics ??= createGeodesicLut({ cameraRadius: 30, maxImpact: 24, width: 2048, height: 1536 })
   return cachedGeodesics
-}
-
-function createDataTexture(data: Float32Array, width: number, height: number, format: THREE.PixelFormat, floatLinear: boolean) {
-  const pixels = floatLinear ? data : Uint16Array.from(data, (value) => THREE.DataUtils.toHalfFloat(value))
-  const texture = new THREE.DataTexture(pixels, width, height, format, floatLinear ? THREE.FloatType : THREE.HalfFloatType)
-  texture.minFilter = THREE.LinearFilter
-  texture.magFilter = THREE.LinearFilter
-  texture.wrapS = THREE.ClampToEdgeWrapping
-  texture.wrapT = THREE.ClampToEdgeWrapping
-  texture.generateMipmaps = false
-  texture.unpackAlignment = 1
-  texture.needsUpdate = true
-  return texture
 }
 
 // One deterministic catalogue is shared by every tier. Lower tiers draw a prefix.
@@ -215,13 +214,14 @@ export class BlackHoleRenderer {
   private readonly sessionSamples: number[] = []
   private sessionSampleCursor = 0
   private profileInitialized = false
-  private quality: Quality = 'ultra'
+  private quality: Quality = initialAutoQuality()
   private requestedQuality: QualityMode = 'auto'
   private paused = false
   private reducedMotion = false
-  private visibilityPaused = document.hidden
+  private visibilityPaused = pageIsHidden()
   private contextLost = false
   private disposed = false
+  private resizeTimer: ReturnType<typeof setTimeout> | null = null
   private raf = 0
   private statsTimer: ReturnType<typeof setInterval> | null = null
   private previousFrame: number | null = null
@@ -247,10 +247,12 @@ export class BlackHoleRenderer {
   private readonly responseWeights = new THREE.Vector3(1, 0, 0)
   private cssWidth = 0
   private cssHeight = 0
+  private bufferCssWidth = 0
+  private bufferCssHeight = 0
   private activeDpr = 0
   private starTextureDirty = true
 
-  constructor(host: HTMLElement, onStats: ((stats: RenderStats) => void) | undefined, onError: (message: string) => void) {
+  constructor(host: HTMLElement, onStats: ((stats: RenderStats) => void) | undefined, onError: (message: string) => void, preparedGeodesics?: GeodesicLut) {
     this.host = host
     this.onStats = onStats
     this.onError = onError
@@ -276,12 +278,11 @@ export class BlackHoleRenderer {
     canvas.style.display = 'block'
     canvas.setAttribute('aria-label', '实时渲染的黑洞、吸积盘与引力透镜')
     canvas.setAttribute('role', 'img')
-    const geodesics = getGeodesics()
-    // Float linear sampling is an extension even in WebGL 2; half-float linear
-    // filtering is core and provides a portable fallback without black output.
-    const floatLinear = this.renderer.extensions.has('OES_texture_float_linear')
-    this.geodesicsTexture = createDataTexture(geodesics.inverseRadius, geodesics.width, geodesics.height, THREE.RedFormat, floatLinear)
-    this.terminationTexture = createDataTexture(geodesics.termination, geodesics.width, 1, THREE.RGBAFormat, floatLinear)
+    const geodesics = preparedGeodesics ?? getGeodesics()
+    // Retain Float32 path precision on every WebGL2 device. The shader does
+    // interpolation explicitly, independent of optional float-linear support.
+    this.geodesicsTexture = createGeodesicTexture(geodesics.inverseRadius, geodesics.width, geodesics.height, THREE.RedFormat)
+    this.terminationTexture = createGeodesicTexture(geodesics.termination, geodesics.width, 1, THREE.RGBAFormat)
     this.material = new THREE.ShaderMaterial({
       vertexShader,
       fragmentShader,
@@ -297,12 +298,13 @@ export class BlackHoleRenderer {
         uCenter: { value: this.cameraCenter },
         uLens: { value: 1 },
         uDoppler: { value: 1 },
-        uQuality: { value: TIERS.ultra.level },
+        uQuality: { value: TIERS[this.quality].level },
         uStars: { value: this.target.texture },
         uBinaryEnabled: { value: 0 },
         uBinaryTypography: { value: this.binaryTypography },
         uBinaryDensity: { value: DEFAULT_BINARY_EFFECT.density },
         uBinaryBrightness: { value: 0.42 },
+        uBinaryGain: { value: DEFAULT_BINARY_EFFECT.brightness },
         uBinaryVisibleFraction: { value: DEFAULT_BINARY_EFFECT.visibleFraction },
         uBinarySparkFrequency: { value: DEFAULT_BINARY_EFFECT.sparkFrequency },
         uBinarySparkBrightness: { value: DEFAULT_BINARY_EFFECT.sparkBrightness },
@@ -319,6 +321,7 @@ export class BlackHoleRenderer {
         uCameraRadius: { value: geodesics.cameraRadius },
         uFlightCameraRadius: { value: STRING_FLIGHT_START_RADIUS },
         uFlightEdgeFocus: { value: 0 },
+        uCaptureExposureScale: { value: 1 },
         uFlightApproach: { value: 0 },
         uFlightEdgePull: { value: new THREE.Vector3(0, 0, .1) },
         uResponseStrength: { value: 0 },
@@ -354,6 +357,7 @@ export class BlackHoleRenderer {
     window.addEventListener(STRING_FLIGHT_EVENT, this.handleStringFlight)
     this.decisionEffect.setDetail(getDecisionEffect())
     document.addEventListener('visibilitychange', this.handleVisibility)
+    document.addEventListener(PAGE_ACTIVITY_EVENT, this.handleVisibility)
     window.addEventListener('focus', this.handleForeground)
     window.addEventListener('pageshow', this.handleForeground)
     this.motionQuery.addEventListener('change', this.handleMotion)
@@ -377,13 +381,13 @@ export class BlackHoleRenderer {
   setQuality(mode: QualityMode) {
     this.requestedQuality = mode
     this.adaptiveQuality.reset()
-    this.applyQuality(mode === 'auto' ? 'ultra' : mode)
+    this.applyQuality(mode === 'auto' ? initialAutoQuality() : mode)
     this.publishStats()
   }
 
   setRenderProfile(profile: RenderProfile, scene: RenderScene = 'home', quality?: QualityMode) {
     const next = normalizeRenderProfile(profile)
-    const config = resolveRenderProfile(next, scene, this.cameraIsRunning())
+    const config = resolveRenderProfile(next, scene, this.presentationIsRunning())
     const requested = quality ?? config.quality
     if (this.profileInitialized && this.renderProfile === next && this.renderScene === scene && this.requestedQuality === requested) return
     const initialize = !this.profileInitialized
@@ -398,7 +402,7 @@ export class BlackHoleRenderer {
     if (initialize || cadenceChanged || qualityChanged) {
       if (keepAdaptive) this.adaptiveQuality.resetWindow()
       else this.adaptiveQuality.reset()
-      this.applyQuality(requested === 'auto' ? keepAdaptive ? this.quality : 'ultra' : requested)
+      this.applyQuality(requested === 'auto' ? keepAdaptive ? this.quality : initialAutoQuality() : requested)
       this.cancelFrame()
     }
     this.requestFrame()
@@ -485,8 +489,24 @@ export class BlackHoleRenderer {
     this.publishStats()
   }
 
+  /** Carry the existing UI camera when a media-mode flight needs live optics. */
+  setCameraPose(camera: { zoom: number; roll: number; inclination: number; centerX: number; centerY: number }) {
+    for (const key of Object.keys(this.cameraMotion) as (keyof typeof this.cameraMotion)[]) {
+      if (!Number.isFinite(camera[key])) continue
+      const spring = this.cameraMotion[key]
+      spring.value = spring.target = camera[key]; spring.velocity = 0
+    }
+    this.syncCameraUniforms()
+    this.requestFrame()
+  }
+
   /** Position is normalized viewport UV, with the origin at the bottom left. */
   setPointer(x: number, y: number, active = true) {
+    if (this.host.ownerDocument.documentElement.dataset.mobile) {
+      this.pointerActive = false
+      this.pointerStrength = 0
+      return
+    }
     this.pointerTarget.set(THREE.MathUtils.clamp(x, 0, 1), THREE.MathUtils.clamp(y, 0, 1))
     if (!this.pointerActive && this.pointerStrength === 0) this.pointer.copy(this.pointerTarget)
     this.pointerActive = active
@@ -558,13 +578,57 @@ export class BlackHoleRenderer {
     }
   }
 
+  /** Offline asset authoring only. Never called by the application frame loop.
+   * Export at native 4K rather than upscaling the interactive pixel budget. */
+  captureFrame(seconds: number, width: number, height: number, view: 'panorama' | 'horizon' = 'panorama'): HTMLCanvasElement {
+    if (!Number.isFinite(seconds) || seconds < 0 || !Number.isInteger(width) || !Number.isInteger(height)
+      || width < 1 || height < 1 || width * height > 3840 * 2160) throw new Error('Invalid capture dimensions')
+    this.setPaused(true)
+    this.cancelFrame()
+    this.cssWidth = width; this.cssHeight = height
+    this.renderer.setPixelRatio(1)
+    this.renderer.setSize(width, height, false)
+    this.renderer.getDrawingBufferSize(this.resolution)
+    this.sceneTarget.setSize(width, height)
+    this.bloom.resize(width, height, false)
+    this.syncCameraUniforms()
+    // Author the close-up from the actual horizon camera/exposure, never by
+    // scaling the panorama. This is offline only; media playback stays 2D.
+    const uniforms = this.material.uniforms
+    uniforms.uFlightCameraRadius.value = STRING_FLIGHT_START_RADIUS
+    uniforms.uFlightEdgeFocus.value = view === 'horizon' ? 1 : 0
+    // Overscan widens the offline camera, not the bright band around the limb.
+    // Runtime rendering keeps this at 1, preserving its existing exposure.
+    uniforms.uCaptureExposureScale.value = view === 'horizon' ? HORIZON_MEDIA_OVERSCAN : 1
+    uniforms.uFlightApproach.value = view === 'horizon' ? 1 : 0
+    if (view === 'horizon') {
+      const pose = resolveStringFlightCamera({ zoom: uniforms.uZoom.value,
+        roll: THREE.MathUtils.radToDeg(uniforms.uRoll.value), inclination: THREE.MathUtils.radToDeg(uniforms.uInclination.value),
+        centerX: this.cameraCenter.x, centerY: this.cameraCenter.y }, 1, 'edge', width / height, { height: .62, curvature: .16 })
+      this.cameraCenter.set(pose.centerX, .5 + (pose.centerY - .5) / HORIZON_MEDIA_OVERSCAN)
+      uniforms.uZoom.value = pose.zoom / HORIZON_MEDIA_OVERSCAN; uniforms.uRoll.value = THREE.MathUtils.degToRad(pose.roll)
+      uniforms.uInclination.value = THREE.MathUtils.degToRad(pose.inclination); uniforms.uFlightCameraRadius.value = pose.radius
+    }
+    this.material.uniforms.uTime.value = seconds
+    this.material.uniforms.uNight.value = this.night
+    this.infall.update(seconds, this.material.uniforms.uBurst.value, this.night, this.resolution,
+      false, this.material.uniforms.uZoom.value, this.material.uniforms.uRoll.value, this.cameraCenter)
+    if (this.starTextureDirty) this.renderStars()
+    this.renderer.setRenderTarget(this.sceneTarget)
+    this.renderer.render(this.scene, this.camera)
+    this.bloom.render(this.sceneTarget.texture, this.night, this.pointer, 0)
+    return this.renderer.domElement
+  }
+
   dispose() {
     if (this.disposed) return
     this.disposed = true
+    this.cancelScheduledResize()
     this.cancelFrame()
     this.stopStatsTimer()
     this.resizeObserver.disconnect()
     document.removeEventListener('visibilitychange', this.handleVisibility)
+    document.removeEventListener(PAGE_ACTIVITY_EVENT, this.handleVisibility)
     window.removeEventListener('focus', this.handleForeground)
     window.removeEventListener('pageshow', this.handleForeground)
     this.motionQuery.removeEventListener('change', this.handleMotion)
@@ -611,6 +675,13 @@ export class BlackHoleRenderer {
       || Math.abs(spring.velocity) > spring.tolerance * 4)
   }
 
+  private presentationIsRunning() {
+    // Horizon entry/retreat scrubs a separate camera transform; its motion does
+    // not change the homepage springs. Only intermediate flight progress is a
+    // transition: the settled edge view must still respect the workspace cap.
+    return this.cameraIsRunning() || (this.stringFlightProgress > 0 && this.stringFlightProgress < 1)
+  }
+
   private setCameraParameter(spring: CameraSpring, value: number) {
     spring.value = value
     spring.target = value
@@ -633,7 +704,8 @@ export class BlackHoleRenderer {
     this.material.uniforms.uZoom.value = this.cameraMotion.zoom.value
     this.material.uniforms.uRoll.value = THREE.MathUtils.degToRad(this.cameraMotion.roll.value)
     this.material.uniforms.uInclination.value = THREE.MathUtils.degToRad(this.cameraMotion.inclination.value)
-    this.cameraCenter.set(this.cameraMotion.centerX.value, this.cameraMotion.centerY.value)
+    const portraitOffset = document.documentElement.dataset.mobile ? portraitCameraOffset(this.cssWidth, this.cssHeight, this.cameraMotion.zoom.value) : 0
+    this.cameraCenter.set(this.cameraMotion.centerX.value + portraitOffset, this.cameraMotion.centerY.value)
   }
 
   private advanceCamera(delta: number) {
@@ -677,7 +749,7 @@ export class BlackHoleRenderer {
   }
 
   private syncFrameBudget() {
-    const { frameRate } = resolveRenderProfile(this.renderProfile, this.renderScene, this.cameraIsRunning())
+    const { frameRate } = resolveRenderProfile(this.renderProfile, this.renderScene, this.presentationIsRunning())
     if (frameRate === this.targetFps) return
     this.targetFps = frameRate
     // Rebase the deadline, not the simulation clock or camera velocity. This
@@ -709,8 +781,9 @@ export class BlackHoleRenderer {
     const uniforms = this.material.uniforms
     uniforms.uBinaryEnabled.value = state.binaryAmount
     uniforms.uBinaryDensity.value = binary.density
-    // A single visible intensity control governs both disk light and digits.
+    // Response intensity stays shared; the independent gain affects digits only.
     uniforms.uBinaryBrightness.value = { gentle: .42, standard: .7, vivid: 1 }[state.settings.intensity]
+    uniforms.uBinaryGain.value = binary.brightness
     uniforms.uBinaryVisibleFraction.value = binary.visibleFraction
     uniforms.uBinarySparkFrequency.value = state.reducedMotion ? 0 : binary.sparkFrequency
     uniforms.uBinarySparkBrightness.value = binary.sparkBrightness
@@ -863,6 +936,7 @@ export class BlackHoleRenderer {
       ? 1 - THREE.MathUtils.smoothstep(this.stringFlightProgress, .05, .5) : 1
     this.bloom.render(this.sceneTarget.texture, this.night, this.pointer, this.pointerStrength * pointerWeight)
     this.renderedFrames++
+    publishSceneFrame()
     if (this.foregroundStartedAt !== null) {
       this.foregroundFirstFrameMs = Math.max(0, performance.now() - this.foregroundStartedAt)
       this.foregroundStartedAt = null
@@ -884,7 +958,7 @@ export class BlackHoleRenderer {
 
   private adaptQuality(elapsed: number) {
     if (this.requestedQuality !== 'auto') return
-    const next = this.adaptiveQuality.sample(elapsed, this.quality, this.cameraIsRunning() || this.springIsRunning(), this.targetFps)
+    const next = this.adaptiveQuality.sample(elapsed, this.quality, this.presentationIsRunning() || this.springIsRunning(), this.targetFps)
     if (next) {
       this.applyQuality(next)
       this.publishStats()
@@ -905,24 +979,50 @@ export class BlackHoleRenderer {
   }
 
   private resize() {
+    this.cancelScheduledResize()
     if (this.disposed || this.contextLost) return
     const width = Math.max(1, Math.round(this.host.clientWidth))
     const height = Math.max(1, Math.round(this.host.clientHeight))
+    this.cssWidth = width
+    this.cssHeight = height
     const tier = TIERS[this.quality]
     const ratio = Math.min(window.devicePixelRatio || 1, tier.maxDpr, Math.sqrt(tier.pixels / (width * height)))
     this.resizeStarTexture()
-    if (width === this.cssWidth && height === this.cssHeight && Math.abs(ratio - this.activeDpr) < 0.001) return
-    this.cssWidth = width
-    this.cssHeight = height
+    if (width === this.bufferCssWidth && height === this.bufferCssHeight && Math.abs(ratio - this.activeDpr) < 0.001) return
+    this.bufferCssWidth = width
+    this.bufferCssHeight = height
     this.activeDpr = ratio
-    this.renderer.setPixelRatio(ratio)
-    this.renderer.setSize(width, height, false)
+    // setPixelRatio also calls setSize internally. Window resizing should
+    // allocate the final drawing buffer once, not first at the old CSS size.
+    this.renderer.setDrawingBufferSize(width, height, ratio)
     this.renderer.getDrawingBufferSize(this.resolution)
     this.sceneTarget.setSize(this.resolution.x, this.resolution.y)
     this.bloom.resize(this.resolution.x, this.resolution.y, this.quality === 'safe')
     this.adaptiveQuality.resetWindow()
     this.samples.length = 0
     this.requestFrame()
+  }
+
+  private deferResize() {
+    if (this.disposed || this.contextLost) return
+    // Keep layout geometry current while the old completed frame is stretched
+    // by CSS. Reallocating the opaque WebGL canvas and its render targets for
+    // every native pixel step exposes their cleared black backing before the
+    // following GPU frame can replace it.
+    this.cssWidth = Math.max(1, Math.round(this.host.clientWidth))
+    this.cssHeight = Math.max(1, Math.round(this.host.clientHeight))
+    if (!navigator.userAgent.includes('Electron/')) { this.resize(); return }
+    this.cancelScheduledResize()
+    this.resizeTimer = setTimeout(() => {
+      this.resizeTimer = null
+      this.resize()
+    }, 300)
+  }
+
+  private cancelScheduledResize() {
+    if (!this.resizeTimer) return
+    clearTimeout(this.resizeTimer)
+    this.resizeTimer = null
   }
 
   private resizeStarTexture() {
@@ -984,6 +1084,7 @@ export class BlackHoleRenderer {
     const wasCovered = this.stringFlightIsCovered()
     this.stringFlightProgress = getStringFlight()
     this.stringFlightMode = getStringFlightMode()
+    this.syncFrameBudget()
     if (wasCovered !== this.stringFlightIsCovered()) {
       // Only a centered passage is covered. An edge arrival keeps the same
       // disk and its ambient clock alive behind the task overlay.
@@ -1001,11 +1102,11 @@ export class BlackHoleRenderer {
   }
 
   private handleResize = () => {
-    this.resize()
+    this.deferResize()
   }
 
   private handleVisibility = () => {
-    this.visibilityPaused = document.hidden
+    this.visibilityPaused = pageIsHidden()
     if (this.visibilityPaused && this.decisionEffect.getSnapshot().exiting) {
       this.decisionEffect.advance(DECISION_EXIT_MS / 1000)
       this.syncDecisionEffect(0)
@@ -1020,7 +1121,7 @@ export class BlackHoleRenderer {
   }
 
   private handleForeground = () => {
-    if (document.hidden || this.disposed || this.contextLost) return
+    if (pageIsHidden() || this.disposed || this.contextLost) return
     this.visibilityPaused = false
     this.foregroundStartedAt ??= performance.now()
     this.foregroundFirstFrameMs = null
@@ -1048,6 +1149,7 @@ export class BlackHoleRenderer {
   }
 
   private handlePointer = (event: PointerEvent) => {
+    if (this.host.ownerDocument.documentElement.dataset.mobile || event.pointerType !== 'mouse') return
     const rect = this.host.getBoundingClientRect()
     this.setPointer(
       (event.clientX - rect.left) / Math.max(rect.width, 1),
@@ -1064,6 +1166,7 @@ export class BlackHoleRenderer {
   private handleContextLost = (event: Event) => {
     event.preventDefault()
     this.contextLost = true
+    this.cancelScheduledResize()
     this.cancelFrame()
     this.resetMeasurements()
     this.stopStatsTimer()

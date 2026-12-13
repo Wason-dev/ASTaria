@@ -44,6 +44,48 @@ test('focused assignment becomes durable checkable parts on the same task with r
   assert.equal(f.db.getTask(f.task.id).subSteps, undefined)
 })
 
+test('new assignment saves inferred workload and checklist steps in the creation operation', async t => {
+  const db = createDatabase(':memory:'); t.after(() => db.close())
+  const requests = []
+  const titles = ['完成实验步骤1–3', '整理数据表并标注单位', '撰写结论并检查报告']
+  const xixi = createXixi({ db, now: () => new Date('2026-09-18T08:00:00+08:00'), complete: async payload => {
+    requests.push(payload)
+    return requests.length === 1
+      ? call('create_tasks', { tasks: [{ kind: 'task', title: '物理实验报告', notes: '实验步骤1–3、数据表、结论', due: '2026-09-20', estimateMin: 85,
+        steps: titles.map(title => ({ title })) }] })
+      : reply('已按实验要求拆好步骤并安排。')
+  } })
+  const result = await xixi.chat({ requestId: randomUUID(), conversationId: 'new-assignment', text: '物理实验报告周日交，实验步骤1–3、数据表和结论',
+    context: { page: 'home', date: '2026-09-18', timezone: 'Asia/Shanghai' } })
+
+  const [created] = db.listTasks()
+  assert.ok(requests.length >= 2)
+  const calledTools = requests.flatMap(payload => payload.messages.flatMap(message => message.tool_calls ?? [])
+    .map(toolCall => toolCall.function.name))
+  assert.deepEqual(calledTools.filter(name => ['read_task_steps', 'save_task_steps'].includes(name)), [])
+  assert.equal(created.estimateMin, 85)
+  assert.deepEqual(created.subSteps.map(step => step.title), titles)
+  assert.ok(created.subSteps.every(step => step.id && !step.doneAt))
+  const createTool = requests[0].tools.find(item => item.function.name === 'create_tasks').function.parameters.properties.tasks.items.properties
+  assert.match(createTool.estimateMin.description, /按实际工作量估算/u)
+  assert.match(createTool.steps.description, /同一次create_tasks调用中/u)
+  assert.match(requests[0].messages.find(message => message.role === 'system').content, /固定使用30分钟/u)
+  assert.equal(result.operations.filter(operation => operation.kind !== 'planner').length, 1)
+  db.undoOperation(result.operations.find(operation => operation.kind !== 'planner').id)
+  assert.equal(db.listTasks().length, 0)
+  assert.equal(db.getPlanner().blocks.length, 0)
+})
+
+test('date reminders cannot receive task checklist steps', async t => {
+  const db = createDatabase(':memory:'); t.after(() => db.close())
+  const responses = [call('create_tasks', { tasks: [{ kind: 'reminder', title: '物理月考', due: '2026-09-20', steps: [{ title: '完成练习' }] }] }), reply('需要修正提醒类型')]
+  const xixi = createXixi({ db, complete: async () => responses.shift() })
+  const result = await xixi.chat({ requestId: randomUUID(), conversationId: 'reminder-steps', text: '记一下物理月考周日',
+    context: { page: 'home', date: '2026-09-18', timezone: 'Asia/Shanghai' } })
+  assert.equal(db.listTasks().length, 0)
+  assert.equal(result.operations.length, 0)
+})
+
 test('bound SAT details persist exactly four user-supplied parts and retain checked progress', async t => {
   const f = fixture(t, 'SAT')
   const titles = ['R0211-可汗机考阅读-2B', 'M1157-几何学-3A', 'M1107-表达和应用题-3A', 'M1169-统计学-3A']

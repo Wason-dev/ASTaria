@@ -40,6 +40,7 @@ test('校庆与临时课程一次记录到精确时刻，不受空课边界/已�
     assert.ok(request.tools.some(item => item.function.name === 'save_day_events'))
     return read()
   }, () => save(f.db), request => {
+    assert.equal(request.tool_choice, undefined, 'the final reply stays compatible with DeepSeek thinking mode')
     const result = receipt(request)
     assert.equal(result.savedEvents.length, 2)
     assert.ok(result.conflicts[0].items.some(item => item.id === 'review'))
@@ -83,12 +84,21 @@ test('requires a current target-day read and stale revisions cannot overwrite', 
   await f.run()
   assert.equal(f.db.getPlanner().dayEvents?.length ?? 0, 0)
   let revision
+  const staleRequest = input('记录考试活动并调整当天安排')
+  const occupiedTask = f.db.createTask({ title: '物理复习', due: DATE, estimateMin: 30 })
+  f.update({ type: 'save-block', block: { id: 'review-slot', taskId: occupiedTask.id, date: DATE, start: '18:10', end: '18:40', locked: false } })
   f.responses.push(read(), request => {
     revision = receipt(request).revision
-    f.update({ type: 'check-item', date: DATE, key: '电脑', checked: true })
+    f.db.applyPlannerOperation({ id: randomUUID(), requestId: staleRequest.requestId, summary: '移除物理复习安排',
+      expectedRevision: revision, actions: [{ type: 'delete-block', id: 'review-slot' }] })
     return tool('save_day_events', { expectedRevision: revision, events: EVENTS, evidence: TEXT })
-  }, request => { assert.match(receipt(request).error, /其他窗口更新/); return reply('版本已变，未覆盖') })
-  await f.run()
+  }, request => {
+    assert.match(receipt(request).error, /快照已失效/u)
+    assert.match(receipt(request).error, new RegExp(`受影响日期：${DATE}`))
+    assert.match(receipt(request).error, /移除了「物理复习」.*18:10–18:40/u)
+    return reply('版本已变，未覆盖')
+  })
+  await f.run(staleRequest)
   assert.equal(f.db.getPlanner().dayEvents?.length ?? 0, 0)
 })
 

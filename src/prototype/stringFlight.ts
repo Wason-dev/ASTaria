@@ -23,6 +23,13 @@ let currentEdgeFrame = { ...DEFAULT_EDGE_FRAME }
 let currentEdgePull = { ...EMPTY_EDGE_PULL }
 let renderedProjection: StringFlightProjection | null = null
 
+/** Media layers publish their actual transformed circle, in the same units as
+ * the live renderer. The horizon canvas need not know how it was drawn. */
+export function publishMediaStringFlightProjection(projection: StringFlightProjection) {
+  if (!Object.values(projection).every(Number.isFinite) || projection.width <= 0 || projection.height <= 0 || projection.radius <= 0) return
+  renderedProjection = { ...projection }
+}
+
 const finiteClamp = (value: number, fallback: number, min: number, max: number) =>
   Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : fallback
 const wrapAngle = (angle: number) => ((angle + Math.PI) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI) - Math.PI
@@ -124,7 +131,7 @@ export function publishStringFlightProjection(
   if (![width, height, camera.centerX, camera.centerY, camera.zoom, camera.radius].every(Number.isFinite)
     || width <= 0 || height <= 0 || camera.zoom <= 0 || camera.radius <= 1.5) return
   const narrow = width / height < .8
-  const cx = width * (narrow ? .5 + (camera.centerX - .5) * .2 : camera.centerX)
+  const cx = width * (narrow ? .5 + (camera.centerX - .5) * .34 : camera.centerX)
   const cy = height * (1 - (narrow ? .5 + (camera.centerY - .5) * 6 : camera.centerY))
   const radius = height * shadowImageRadius(camera.radius) * camera.zoom / (narrow ? 13.8 : 10.2)
   renderedProjection = { width, height, cx, cy, radius, apexY: cy - radius }

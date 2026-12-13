@@ -13,12 +13,15 @@ export type Task = {
   id: string
   title: string
   notes?: string
+  collection?: string
   area: AreaId | null
   source: 'manual' | 'ai' | 'import' | 'recurring'
   inbox: boolean
   due?: string
   startAt?: string
+  kind?: 'task' | 'reminder'
   estimateMin?: number
+  relations?: { relation: 'before' | 'after'; kind: 'event' | 'task'; id: string; date?: string }[]
   freeTimeGoalId?: string
   occurrence?: {
     seriesId: string

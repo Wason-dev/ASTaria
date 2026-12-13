@@ -1,9 +1,15 @@
-import { randomUUID } from 'node:crypto'
-import { localEndpoint, DEFAULT_REASONING_EFFORT, REASONING_EFFORTS } from './modelSettings.mjs'
+import { randomUUID, joinBytes } from './portable.mjs'
+import { localEndpoint, DEFAULT_REASONING_EFFORT, REASONING_EFFORTS } from './modelSettingsCore.mjs'
 import { choice, knownKeys } from './validation.mjs'
-import { readCompletionStream } from './completionStream.mjs'
+import { normalizeReasoningMessage, readCompletionStream } from './completionStream.mjs'
+import { abortSignalTimeout, abortSignalAny } from './abortSignal.mjs'
+import { compatibleEndpoint, CLOUD_PRESETS } from '../src/xixi/cloudProviders.ts'
+import { measureContext } from './contextUsage.mjs'
+import { contextUnits } from './contextBudget.mjs'
 const ENDPOINT = 'https://api.deepseek.com/chat/completions'
 export const MODEL = 'deepseek-flash'
+// Thinking depth comes from the saved setting. Short reply budgets must not
+// become a combined reasoning/output ceiling for thinking requests.
 export const MODELS = [
   { id: 'deepseek-flash', label: 'DeepSeek Flash' },
   { id: 'deepseek-v4-pro', label: 'DeepSeek V4 Pro' },
@@ -19,71 +25,123 @@ async function readJSON(response, label, maxBytes = 512 * 1024) {
       if (done) break
       size += value.length
       if (size > maxBytes) { await reader.cancel(); throw new Error('RESPONSE_LIMIT') }
-      chunks.push(value)
+      chunks.push(new Uint8Array(value))
     }
-    return JSON.parse(Buffer.concat(chunks).toString('utf8'))
+    return JSON.parse(new TextDecoder().decode(joinBytes(chunks)))
   } catch { throw new ProviderError(`${label}返回了无法读取的回复，请重试`) }
 }
 
-export function createCompletion(keychain, fetcher = fetch, getModel = () => MODEL, getSettings) {
-  return async (payload, { onDelta, signal, purpose } = {}) => {
+export function createCompletion(keychain, fetcher = fetch, getModel = () => MODEL, getSettings, { compatibleVault, compatibleFetcher = fetcher } = {}) {
+  return async (payload, { onDelta, signal, purpose, onContextUsage } = {}) => {
     const settings = getSettings?.()
     const local = settings?.provider === 'local'
-    const label = local ? '本地模型' : 'DeepSeek'
+    const compatible = settings?.provider === 'compatible'
+    const deepseek = !local && !compatible
+    const label = local ? '本地模型' : compatible ? CLOUD_PRESETS.find(preset => preset.id === settings.compatible?.preset)?.label ?? '所选 API 服务' : 'DeepSeek'
     const hasImages = payload.messages?.some(message => Array.isArray(message.content) && message.content.some(part => part?.type === 'image_url'))
-    const model = local ? settings.local.model : getModel()
-    if (!model || (!local && !MODELS.some(option => option.id === model))) throw new ProviderError('请在设置中选择有效模型')
-    const endpoint = local ? `${localEndpoint(settings.local.baseUrl)}/chat/completions` : ENDPOINT
+    const model = local ? settings.local.model : compatible ? settings.compatible?.model : getModel()
+    if (!model || (deepseek && !MODELS.some(option => option.id === model))) throw new ProviderError('请在设置中选择有效模型')
+    const endpoint = local ? `${localEndpoint(settings.local.baseUrl)}/chat/completions` : compatible ? `${compatibleEndpoint(settings.compatible.baseUrl)}/chat/completions` : ENDPOINT
     const configuredEffort = settings?.reasoningEffort ?? DEFAULT_REASONING_EFFORT
     // Horizon grouping and ordering use light reasoning to keep the interaction responsive.
     // This request-local cap does not change the user's chat preference.
-    const reasoningEffort = ['horizon-order', 'horizon-grouping'].includes(purpose) ? 'low' : configuredEffort
-    if (!local && !REASONING_EFFORTS.includes(reasoningEffort)) throw new ProviderError('请在设置中选择有效的思考深度')
-    const thinkingEnabled = !local && reasoningEffort !== 'off'
+    const reasoningEffort = ['timetable-recognition', 'thinking-summary', 'history-summary', 'receipt-explanation', 'planner-required-read'].includes(purpose) ? 'off'
+      : ['horizon-order', 'horizon-grouping'].includes(purpose) ? 'low' : configuredEffort
+    if (deepseek && !REASONING_EFFORTS.includes(reasoningEffort)) throw new ProviderError('请在设置中选择有效的思考深度')
+    const thinkingEnabled = deepseek && reasoningEffort !== 'off'
     // max_tokens includes reasoning. A short-answer budget of 1800 would cut
     // thinking off before it can emit the tools. Use the documented provider
     // default (64K / 128K for Max) for thinking, retain local/off budgets.
     const streaming = (settings?.streamResponses ?? true) && typeof onDelta === 'function'
     const body = { ...payload, model, stream: streaming }
-    if (!local) {
+    if (streaming && deepseek) body.stream_options = { include_usage: true }
+    if (deepseek) {
       body.thinking = { type: thinkingEnabled ? 'enabled' : 'disabled' }
       body.reasoning_effort = thinkingEnabled ? reasoningEffort : 'none'
+      // Callers' 1800/1600-token budgets describe short replies, not reasoning.
+      // Let the thinking provider use its own output budget, as before; keep
+      // explicit budgets for non-thinking requests such as image transcription.
       if (thinkingEnabled) delete body.max_tokens
+      // DeepSeek rejects required/named tool choices while thinking (HTTP 400).
+      // Keep the user's reasoning mode. Required planner reads and unfinished
+      // work remain enforced by the local tool loop, not by this wire option.
+      if (thinkingEnabled && body.tool_choice && !['auto', 'none'].includes(body.tool_choice)) body.tool_choice = 'auto'
       body.messages = payload.messages.map(message => message.role === 'assistant'
         ? { ...message, ...(thinkingEnabled ? { reasoning_content: message.reasoning_content ?? '' } : {}) }
         : message)
     }
+    if (compatible) body.messages = payload.messages.map(message => {
+      const { reasoning_content: _reasoning, ...rest } = message
+      return rest
+    })
+    // Ollama exposes Qwen's thinking switch as `think`; the OpenAI-compatible
+    // endpoint otherwise returns the reasoning markup only when the model
+    // chooses to emit it.
+    if (local && settings.local.engine === 'ollama') body.think = true
+    // A mandatory planner read belongs to the conversation. Auxiliary calls
+    // (for example a thinking subtitle) must not replace its context meter.
+    const trackContext = Boolean(onContextUsage && (!purpose || purpose === 'planner-required-read' || purpose === 'receipt-explanation'))
+    const invocationId = randomUUID()
+    const initialUsage = trackContext ? measureContext(body, { ...settings, cloudModel: model }) : null
+    const reportContext = (result, completed = false) => {
+      if (!trackContext || signal?.aborted) return
+      try {
+        // Avoid rescanning the potentially long input on every output update.
+        if (result && !result.usage && initialUsage) {
+          const outputTokens = contextUnits(result.choices[0].message)
+          onContextUsage({ ...initialUsage, outputTokens, usedTokens: initialUsage.inputTokens + outputTokens, updatedAt: new Date().toISOString() }, { invocationId, completed })
+        } else onContextUsage(result ? measureContext(body, { ...settings, cloudModel: model }, result) : initialUsage, { invocationId, completed })
+      } catch { /* Display telemetry cannot fail a reply. */ }
+    }
+    reportContext()
     const headers = { 'Content-Type': 'application/json' }
-    if (!local) headers.Authorization = `Bearer ${await keychain.read()}`
+    if (deepseek) headers.Authorization = `Bearer ${await keychain.read()}`
+    else if (compatible) {
+      if (!compatibleVault) throw new ProviderError('当前环境尚未配置兼容 API 的安全密钥存储')
+      const key = await compatibleVault(settings.compatible.baseUrl).read()
+      if (!key) throw new ProviderError('请为当前 API 地址保存它自己的密钥')
+      headers.Authorization = `Bearer ${key}`
+    }
     let response
     try {
-      response = await fetcher(endpoint, {
+      response = await (compatible ? compatibleFetcher : fetcher)(endpoint, {
         method: 'POST', redirect: 'error', signal: signal
-          ? AbortSignal.any([signal, AbortSignal.timeout(thinkingEnabled ? 300_000 : local ? 180_000 : 75_000)])
-          : AbortSignal.timeout(thinkingEnabled ? 300_000 : local ? 180_000 : 75_000),
+          ? abortSignalAny([signal, abortSignalTimeout(thinkingEnabled ? 300_000 : local ? 180_000 : 75_000)])
+          : abortSignalTimeout(thinkingEnabled ? 300_000 : local ? 180_000 : 75_000),
         headers,
         // DeepSeek's OpenAI-compatible API exposes both the thinking toggle and
         // effort control. Keep these fields off local providers because Ollama
         // and LM Studio use different controls. `low` is the app default.
         body: JSON.stringify(body),
       })
-    } catch { throw new ProviderError(local ? '无法连接本地模型，请确认服务已启动、模型已加载；对话已保留，可以重试' : '连接 DeepSeek 暂时失败，对话已保留，可以重试') }
+    } catch { throw new ProviderError(local ? '无法连接本地模型，请确认服务已启动、模型已加载；对话已保留，可以重试' : `连接${label}暂时失败，对话已保留，可以重试`) }
     if (!response.ok) {
       await response.body?.cancel()
       throw new ProviderError(hasImages
         ? `${label}未接受图片请求，请确认当前模型支持视觉输入后再试`
-        : local ? '本地模型未接受请求，请检查模型名称、上下文容量和工具调用支持' : response.status === 401 ? 'API Key 未通过验证，请在设置中重新录入' : response.status === 429 ? 'DeepSeek 暂时限流或额度不足，请稍后重试' : 'DeepSeek 暂时无法回复，请稍后重试')
+        : local ? '本地模型未接受请求，请检查模型名称、上下文容量和工具调用支持' : response.status === 401 ? 'API Key 未通过验证，请在设置中重新录入' : response.status === 429 ? `${label}暂时限流或额度不足，请稍后重试` : `${label}暂时无法回复，请稍后重试`)
     }
     // Bound upstream data, never reflecting provider response bodies into errors.
-    const maxBytes = thinkingEnabled ? 4 * 1024 * 1024 : 512 * 1024
+    const maxBytes = thinkingEnabled || local ? 4 * 1024 * 1024 : 512 * 1024
     let result
     if (streaming && response.headers.get('content-type')?.includes('text/event-stream')) {
-      try { result = await readCompletionStream(response, { maxBytes, onDelta }) }
+      try { result = await readCompletionStream(response, { maxBytes, onDelta, onProgress: initialUsage ? reportContext : undefined }) }
       catch { throw new ProviderError(`${label}的流式回复中断，未执行其中不完整的工具调用；已保存进度保留，可以重试`) }
     } else result = await readJSON(response, label, maxBytes)
     if (!result?.choices?.[0]?.message) throw new ProviderError(`${label}暂未返回完整回复，请重试`)
-    if (['length', 'aborted', 'insufficient_system_resource', 'content_filter'].includes(result.choices[0].finish_reason)) {
-      throw new ProviderError(`${label}的这一轮输出未完成，未执行其中不完整的工具调用；已保存的进度保留，可以重试`)
+    result.choices[0].message = normalizeReasoningMessage(result.choices[0].message)
+    reportContext(result, true)
+    const finishReason = result.choices[0].finish_reason
+    const interruptedReasons = {
+      length: '本轮输出达到模型的长度上限，回复未完成',
+      aborted: '在回复完成前停止了生成',
+      insufficient_system_resource: '因服务资源不足而中止了回复',
+      content_filter: '终止了这次回复（内容过滤）',
+    }
+    if (Object.hasOwn(interruptedReasons, finishReason)) {
+      const error = new ProviderError(`${label}${interruptedReasons[finishReason]}；已保存的进度保留，可以重试`)
+      error.finishReason = finishReason
+      throw error
     }
     return result
   }
@@ -94,7 +152,7 @@ export async function discoverLocalModels(input, fetcher = fetch) {
   choice(input.engine, ['ollama', 'lmstudio', 'openai'], '本地服务')
   const endpoint = localEndpoint(input.baseUrl)
   let response
-  try { response = await fetcher(`${endpoint}/models`, { redirect: 'error', signal: AbortSignal.timeout(10_000) }) }
+  try { response = await fetcher(`${endpoint}/models`, { redirect: 'error', signal: abortSignalTimeout(10_000) }) }
   catch { throw new ProviderError('未连接到本地服务，请先启动 Ollama、LM Studio 或本机兼容服务') }
   if (!response.ok) { await response.body?.cancel(); throw new ProviderError('无法读取模型列表，可手动填写已加载的模型名称') }
   const result = await readJSON(response, '本地服务')

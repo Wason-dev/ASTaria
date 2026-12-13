@@ -151,6 +151,11 @@ test('Qwen recommendation fits device memory and only fills a blank local Ollama
     assert.match(value.note, /32K/)
     assert.equal(value.recommendations.some(item => item.fit === 'recommended'), expected !== null)
   }
+  const moe = device(48).recommendations
+  assert.ok(moe.some(item => item.label === 'Gemma 4 26B-A4B IT QAT · 实机推荐' && item.fit === 'balanced'))
+  assert.ok(moe.some(item => item.label === 'Qwen3 30B-A3B · MoE'))
+  assert.ok(moe.some(item => item.label === 'GPT-OSS 20B'))
+  assert.ok(!device(16).recommendations.some(item => item.label.includes('Gemma 4')), 'large local candidates stay hidden below the memory estimate')
   assert.equal(LOCAL_DEFAULT.model, '', 'a recommendation must not make the backend appear configured')
   const saved = validateModelSettings({ ...localSettings(), local: { ...LOCAL_DEFAULT } })
   const filled = withRecommendedLocalModel(saved, device(16).recommendedModel)
@@ -262,6 +267,7 @@ test('local completions never read or send a key and failures never fall back to
   assert.equal(body.stream, false)
   assert.equal(body.thinking, undefined)
   assert.equal(body.reasoning_effort, undefined, 'cloud thinking preference is not forwarded to a local service')
+  assert.equal(body.max_tokens, undefined, 'ASTaria does not impose a fixed local reply token ceiling')
   const failureFactories = [
     () => { throw new Error('private socket failure') },
     () => new Response('private rejection', { status: 500 }),
@@ -277,6 +283,15 @@ test('local completions never read or send a key and failures never fall back to
     assert.equal(calls[0].url, requests[0].url)
     assert.equal(calls[0].options.headers.Authorization, undefined)
   }
+})
+
+test('local non-streaming replies may exceed the former 512 KiB response cap', async () => {
+  const settings = localSettings(), content = '长回复'.repeat(120_000)
+  const complete = createCompletion({ read: async () => { throw new Error('local requests must not read a key') } },
+    async () => json({ choices: [{ message: { role: 'assistant', content }, finish_reason: 'stop' }] }),
+    () => 'deepseek-flash', () => settings)
+  const result = await complete({ messages: [{ role: 'user', content: '输出较长内容' }] })
+  assert.equal(result.choices[0].message.content.length, content.length)
 })
 
 test('local tool compatibility probe requires the echoed token and a complete tool-result round trip', async () => {

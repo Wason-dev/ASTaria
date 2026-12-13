@@ -1,41 +1,91 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import * as React from 'react'
 import { chatApi, localApi } from './api'
 import type { ChatAttachment, ChatMessage, ChatStreamDraft, ConversationState, ConversationSummary, LocalStatus, Operation, SavedReasoning } from './types'
 import type { ResponsePhase } from '../prototype/responseEffects'
-import { mergeConversation, mergeOperationReceipt } from './conversationTimeline'
-import { advanceChatStream, restoreChatReasoning } from './stream'
+import { mergeConversation, mergeOperationReceipt, completedChatRequests } from './conversationTimeline'
+import { advanceChatStream, restoreChatReasoning, streamHasVisibleProgress } from './stream'
 import { sameSnapshot } from '../stores/sameSnapshot.ts'
 import { startVisiblePolling } from '../stores/visiblePolling.ts'
+import { isReceiptEstimateRequest } from './receiptTaskSettings'
+import { pendingChatRequests, requestRecord } from './pendingChatRequest'
+import type { PendingChatContext, PendingChatRequest, PendingChatRequestStore } from './pendingChatRequest'
 
-export type XixiContext = { page: 'home' | 'workbench' | 'calendar' | 'timetable'; taskId?: string; wishId?: string; freeTimeGoalId?: string; date?: string; timezone: string }
-type PendingMessage = { requestId: string; conversationId: string; text: string; attachments?: ChatAttachment[]; context: XixiContext; createdAt?: string; seq?: number }
+export type XixiContext = PendingChatContext
+type PendingMessage = PendingChatRequest
 type OutgoingMessage = PendingMessage & { delivery: 'sending' | 'failed' }
 const SELECTED_KEY = 'astaria-xixi-conversation-v1'
-const PENDING_KEY = 'astaria-xixi-pending-v1'
 const MODEL_NOT_CONNECTED = '先在设置里连接 API 或本地模型，写下的内容会留在这里'
 
 function selectedConversation() { try { return sessionStorage.getItem(SELECTED_KEY) || null } catch { return null } }
-function pendingRequests(): PendingMessage[] {
-  const value: unknown = JSON.parse(sessionStorage.getItem(PENDING_KEY) || '[]')
-  if (!Array.isArray(value)) throw new Error('无法读取发送记录，请保留原文后重新打开页面')
-  return value.filter((item): item is PendingMessage => Boolean(item && typeof item.requestId === 'string' && typeof item.conversationId === 'string' && typeof item.text === 'string' && item.context && typeof item.context.page === 'string' && (!item.attachments || Array.isArray(item.attachments))))
-}
 function sameAttachments(left: ChatAttachment[] | undefined, right: ChatAttachment[] | undefined) {
   return JSON.stringify(left ?? []) === JSON.stringify(right ?? [])
 }
-function restoredOutgoing(): OutgoingMessage[] {
-  try { return pendingRequests().map(item => ({ ...item, delivery: 'failed' })) } catch { return [] }
+
+type DraftOwner = { text: string; attachments: ChatAttachment[]; revision: number; currentRevision: { current: number }; instance: object; version: object; clear?: () => void }
+// One window can unmount and reopen a focus composer while a request is being
+// reconciled. Its completion must reach the current owner of that draft key.
+const draftOwners = new Map<string, DraftOwner>()
+export function useChatDraftCompletion(key: string, text: string, attachments: ChatAttachment[], currentRevision: { current: number }, clear: () => void) {
+  const instance = useRef({})
+  const latest = useRef({ key, text, attachments, revision: currentRevision.current, currentRevision, clear })
+  latest.current = { key, text, attachments, revision: currentRevision.current, currentRevision, clear }
+  const register = (capture = false) => {
+    const value = latest.current
+    const previous = draftOwners.get(value.key)
+    const sameDraftAttachments = previous && (previous.attachments === value.attachments
+      || (previous.attachments?.length === 0 && value.attachments?.length === 0))
+    const unchanged = previous && previous.text === value.text && sameDraftAttachments
+      && (previous.instance !== instance.current || previous.revision === value.revision)
+    if (!unchanged && !capture) { draftOwners.delete(value.key); return undefined }
+    const owner = { ...value, instance: instance.current, version: unchanged ? previous.version : {} }
+    draftOwners.set(value.key, owner)
+    return owner
+  }
+  React.useLayoutEffect(() => {
+    register()
+    return () => {
+      const owner = draftOwners.get(key)
+      if (owner?.instance === instance.current) {
+        if (latest.current.key === key && owner.currentRevision.current !== owner.revision) draftOwners.delete(key)
+        else owner.clear = undefined
+      }
+    }
+  })
+  return () => {
+    const { version, text: sent } = register(true)!, storageKey = latest.current.key
+    return () => {
+      const owner = draftOwners.get(storageKey)
+      if (!owner || owner.version !== version) return
+      // Input handlers advance this ref synchronously, including when React
+      // has not yet committed the changed text/attachment to the composer.
+      if (owner.clear && owner.currentRevision.current !== owner.revision) { draftOwners.delete(storageKey); return }
+      // Consume before notifying React: duplicate completion reads
+      // and explicit retries must not clear a newly composed identical message.
+      draftOwners.delete(storageKey)
+      try {
+        if (sessionStorage.getItem(storageKey) === sent) sessionStorage.removeItem(storageKey)
+      } catch { /* The mounted composer can still clear its in-memory draft. */ }
+      owner.clear?.()
+    }
+  }
 }
-export function useXixiConversation(onTasksChanged: () => void, onNotice: (message: string) => void) {
+
+export function useXixiConversation(onTasksChanged: () => void, onNotice: (message: string) => void, pendingStore: PendingChatRequestStore = pendingChatRequests) {
   const [conversation, setConversation] = useState<ConversationState | null>(null)
-  const [outgoing, setOutgoing] = useState<OutgoingMessage[]>(restoredOutgoing)
+  const [outgoing, setOutgoing] = useState<OutgoingMessage[]>([])
   const [status, setStatus] = useState<LocalStatus | null>(null)
   const currentStatus = useRef<LocalStatus | null>(null)
   const statusRevision = useRef(0)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
   const [error, setError] = useState('')
+  const [waitingNotice, setWaitingNotice] = useState('')
   const [sending, setSending] = useState(false)
+  const [preparingSend, setPreparingSend] = useState(false)
+  const preparation = useRef<object | null>(null)
+  const restorationRevision = useRef(0)
+  const pendingRestoration = useRef<Promise<void>>(Promise.resolve())
   const [stream, setStream] = useState<ChatStreamDraft | null>(null)
   const [interruptedReasoning, setInterruptedReasoning] = useState<Record<string, ChatStreamDraft>>({})
   const [responsePhase, setResponsePhase] = useState<ResponsePhase>('idle')
@@ -57,6 +107,10 @@ export function useXixiConversation(onTasksChanged: () => void, onNotice: (messa
   const readingOlder = useRef(false)
   const activeRequest = useRef<string | null>(null)
   const cancelledRequests = useRef(new Set<string>())
+  const completedRequests = useRef(new Set<string>())
+  const completionCallbacks = useRef(new Map<string, Set<() => void>>())
+  const terminalCleanup = useRef(new Set<string>())
+  const deliveryError = useRef<{ requestId: string; text: string } | null>(null)
   const retractInFlight = useRef(false)
   const changed = useRef(onTasksChanged)
   const notice = useRef(onNotice)
@@ -67,29 +121,49 @@ export function useXixiConversation(onTasksChanged: () => void, onNotice: (messa
     const withdrawn = new Set(next.messages.filter(item => item.retractedAt && item.requestId).map(item => item.requestId!))
     // A transport can disconnect just before the final reply is saved. Once
     // that reply arrives through refresh, its durable transcript owns the UI.
-    const settled = new Set(next.messages.filter(item => item.role === 'assistant' && !item.retractedAt && item.requestId && item.content.trim()).map(item => item.requestId!))
+    const settled = completedChatRequests(next)
+    for (const id of settled) {
+      if (!completedRequests.current.has(id)) terminalCleanup.current.add(id)
+      completedRequests.current.add(id)
+      const callbacks = completionCallbacks.current.get(id)
+      completionCallbacks.current.delete(id)
+      callbacks?.forEach(complete => complete())
+    }
+    if (settled.size) {
+      if (terminalCleanup.current.size) {
+        const ids = [...terminalCleanup.current].filter(id => settled.has(id))
+        void (pendingStore.removeConfirmed ? pendingStore.removeConfirmed(next.conversationId, ids) : pendingStore.remove(ids)).then(() => { ids.forEach(id => terminalCleanup.current.delete(id)) })
+          .catch(() => { /* The next refresh retries durable cleanup. */ })
+      }
+      setOutgoing(items => {
+        const retained = items.filter(item => !settled.has(item.requestId))
+        return retained.length === items.length ? items : retained
+      })
+      const previousError = deliveryError.current
+      if (previousError && settled.has(previousError.requestId)) {
+        deliveryError.current = null
+        setError(current => current === previousError.text ? '' : current)
+      }
+    }
     if (withdrawn.size || settled.size) setInterruptedReasoning(current => {
       const retained = Object.entries(current).filter(([id]) => !withdrawn.has(id) && !settled.has(id))
       return retained.length === Object.keys(current).length ? current : Object.fromEntries(retained)
     })
     if (!withdrawn.size) return
-    for (const id of withdrawn) cancelledRequests.current.add(id)
+    for (const id of withdrawn) { cancelledRequests.current.add(id); completionCallbacks.current.delete(id) }
     if (activeTransport.current && withdrawn.has(activeTransport.current.requestId)) {
       activeTransport.current.controller.abort()
       activeTransport.current = null
       activeRequest.current = null
       busy.current = false
-      setStream(null); setSending(false); setResponsePhase('idle')
+      setStream(null); setSending(false); setWaitingNotice(''); setResponsePhase('idle')
     }
-    try {
-      const pending = pendingRequests(), retained = pending.filter(item => !withdrawn.has(item.requestId))
-      if (retained.length !== pending.length) sessionStorage.setItem(PENDING_KEY, JSON.stringify(retained))
-    } catch { /* Server-side withdrawal also prevents retry. */ }
+    void (pendingStore.removeConfirmed ? pendingStore.removeConfirmed(next.conversationId, withdrawn) : pendingStore.remove(withdrawn)).catch(() => { /* A later refresh retries cleanup; the server also blocks retry. */ })
     setOutgoing(items => {
       const retained = items.filter(item => !withdrawn.has(item.requestId))
       return retained.length === items.length ? items : retained
     })
-  }, [])
+  }, [pendingStore])
 
   const refreshStatus = useCallback(async () => {
     const requestRevision = ++statusRevision.current
@@ -129,6 +203,16 @@ export function useXixiConversation(onTasksChanged: () => void, onNotice: (messa
 
   useEffect(() => {
     mounted.current = true
+    const currentRestoration = ++restorationRevision.current
+    pendingRestoration.current = pendingStore.list().then(items => {
+      if (!mounted.current || currentRestoration !== restorationRevision.current) return
+      setOutgoing(current => {
+        const known = new Set(current.map(item => item.requestId))
+        return [...current, ...items.filter(item => !known.has(item.requestId) && !cancelledRequests.current.has(item.requestId) && !completedRequests.current.has(item.requestId)).map(item => ({ ...item, delivery: 'failed' as const }))]
+      })
+    }).catch(() => {
+      if (mounted.current && currentRestoration === restorationRevision.current) setError('暂时无法读取本机发送记录，请保留原文后重试')
+    })
     void refreshStatus()
     const stopPolling = startVisiblePolling(() => { void refresh() }, 5000)
     const visible = () => {
@@ -137,6 +221,8 @@ export function useXixiConversation(onTasksChanged: () => void, onNotice: (messa
     document.addEventListener('visibilitychange', visible)
     return () => {
       mounted.current = false
+      restorationRevision.current += 1
+      preparation.current = null
       revision.current += 1
       statusRevision.current += 1
       stopPolling()
@@ -146,34 +232,75 @@ export function useXixiConversation(onTasksChanged: () => void, onNotice: (messa
       busy.current = false
       document.removeEventListener('visibilitychange', visible)
     }
-  }, [refresh, refreshStatus])
+  }, [refresh, refreshStatus, pendingStore])
 
-  const send = useCallback(async (text: string, context: XixiContext, attachments?: ChatAttachment[]) => {
+  const send = useCallback(async (text: string, context: XixiContext | null, attachments?: ChatAttachment[], retryId?: string, onCompleted?: () => void) => {
     const content = text.trim()
-    if ((!content && !attachments?.length) || busy.current || retractInFlight.current) return false
+    if ((!retryId && ((!content && !attachments?.length) || !context)) || busy.current || retractInFlight.current) return false
     if (!conversation) { setError('先连接本机服务，读取对话后再发给我'); return false }
-    if (!currentStatus.current?.configured) {
-      // A provider switch or a temporary status failure must not make a cached
-      // "not configured" result block chat until the app is restarted.
-      busy.current = true
-      try { await refreshStatus() } finally { busy.current = false }
-      if (!mounted.current || selectedId.current !== conversation.conversationId) return false
-      if (!currentStatus.current?.configured) {
-        setError(currentStatus.current ? MODEL_NOT_CONNECTED : '本机服务暂时无法连接，请稍后重试，写下的内容会留在这里')
-        return false
-      }
-    }
+    const preparing = {}
+    preparation.current = preparing
+    busy.current = true
+    setPreparingSend(true)
+    const stillPreparing = () => mounted.current && preparation.current === preparing && selectedId.current === conversation.conversationId
     let request: PendingMessage
     let retrying = false
+    let prepared = false
     try {
-      const pending = pendingRequests()
-      const previous = pending.find(item => !cancelledRequests.current.has(item.requestId) && item.text === content && sameAttachments(item.attachments, attachments) && item.conversationId === conversation.conversationId && item.context.page === context.page && item.context.taskId === context.taskId && item.context.wishId === context.wishId && item.context.freeTimeGoalId === context.freeTimeGoalId && item.context.date === context.date)
-      request = previous ?? { requestId: crypto.randomUUID(), conversationId: conversation.conversationId, text: content, ...(attachments?.length ? { attachments } : {}), context, createdAt: new Date().toISOString(), seq: Math.max(0, ...conversation.messages.map(item => item.seq), ...pending.filter(item => item.conversationId === conversation.conversationId).map(item => item.seq ?? 0)) + 1 }
+      if (!currentStatus.current?.configured) {
+        // A provider switch or a temporary status failure must not make a cached
+        // "not configured" result block chat until the app is restarted.
+        await refreshStatus()
+        if (!stillPreparing()) return false
+        if (!currentStatus.current?.configured) {
+          setError(currentStatus.current ? MODEL_NOT_CONNECTED : '本机服务暂时无法连接，请稍后重试，写下的内容会留在这里')
+          return false
+        }
+      }
+      await pendingRestoration.current
+      const pending = await pendingStore.list()
+      if (!stillPreparing()) return false
+      let previous = pending.find(item => !cancelledRequests.current.has(item.requestId) && !completedRequests.current.has(item.requestId) && item.conversationId === conversation.conversationId && (retryId ? item.requestId === retryId : item.text === content && sameAttachments(item.attachments, attachments) && item.context.page === context!.page && item.context.taskId === context!.taskId && item.context.wishId === context!.wishId && item.context.freeTimeGoalId === context!.freeTimeGoalId && item.context.date === context!.date && item.context.timezone === context!.timezone))
+      if (retryId) {
+        const entry = conversation.messages.find(item => item.role === 'user' && item.requestId === retryId)
+        if (cancelledRequests.current.has(retryId) || completedRequests.current.has(retryId) || entry?.retractedAt || entry?.requestStatus === 'completed') return false
+        if (!previous && entry?.requestStatus === 'failed') {
+          try {
+            previous = await pendingStore.find(conversation.conversationId, retryId) ?? undefined
+            if (!previous) {
+              // The server must return the original persisted input, never a
+              // reconstruction from the currently selected page or transcript.
+              const recovered = requestRecord(await localApi<PendingChatRequest>(`/conversation/retry?conversationId=${encodeURIComponent(conversation.conversationId)}&requestId=${encodeURIComponent(retryId)}`))
+              if (recovered.requestId !== retryId || recovered.conversationId !== conversation.conversationId) throw new Error('原请求身份不匹配')
+              previous = recovered
+            }
+          } catch (reason) {
+            if (stillPreparing()) setError(message(reason, '暂时无法恢复原发送记录，请重新读取对话后重试'))
+            return false
+          }
+        }
+        if (!stillPreparing()) return false
+        if (!previous) { setError('这条消息的发送记录已更新，请先重新读取对话'); return false }
+      }
+      request = previous ?? { requestId: crypto.randomUUID(), conversationId: conversation.conversationId, text: content, ...(attachments?.length ? { attachments } : {}), context: context!, createdAt: new Date().toISOString(), seq: Math.max(0, ...conversation.messages.map(item => item.seq), ...pending.filter(item => item.conversationId === conversation.conversationId).map(item => item.seq ?? 0)) + 1 }
       retrying = Boolean(previous)
-      if (!previous) sessionStorage.setItem(PENDING_KEY, JSON.stringify([...pending, request]))
+      await pendingStore.save(request)
+      if (!stillPreparing() || cancelledRequests.current.has(request.requestId)) return false
+      if (onCompleted) {
+        const callbacks = completionCallbacks.current.get(request.requestId) ?? new Set<() => void>()
+        callbacks.add(onCompleted)
+        completionCallbacks.current.set(request.requestId, callbacks)
+      }
+      prepared = true
     } catch {
-      setError('暂时无法保存发送记录，请允许浏览器会话存储后重试，原文还在')
+      if (stillPreparing()) setError('暂时无法保存本机发送记录，输入还在，请重试')
       return false
+    } finally {
+      if (preparation.current === preparing) {
+        preparation.current = null
+        if (!prepared) busy.current = false
+        if (mounted.current) setPreparingSend(false)
+      }
     }
     busy.current = true
     activeRequest.current = request.requestId
@@ -187,8 +314,18 @@ export function useXixiConversation(onTasksChanged: () => void, onNotice: (messa
     if (retrying && previousDraft) currentDraft = restoreChatReasoning(currentDraft, { reasoningContent: previousDraft.reasoningContent, rounds: previousDraft.reasoningRounds })
     setStream(currentDraft)
     setResponsePhase('thinking')
+    deliveryError.current = null
     setError('')
+    setWaitingNotice('')
     setOutgoing(items => [...items.filter(item => item.requestId !== request.requestId), { ...request, delivery: 'sending' }])
+    // Some isolated test environments stub `window` without timers; fall
+    // back to the ambient setTimeout/clearTimeout so the guard stays safe.
+    const scheduleTimeout: typeof globalThis = typeof window.setTimeout === 'function' ? window : globalThis
+    const progressTimer = scheduleTimeout.setTimeout(() => {
+      if (mounted.current && activeTransport.current === transport && !streamHasVisibleProgress(currentDraft)) {
+        setWaitingNotice('析熙还在整理思路，当前消息已保留')
+      }
+    }, 30_000)
     try {
       const { requestId, conversationId, text: messageText, attachments: messageAttachments, context: messageContext } = request
       if (retrying) {
@@ -209,10 +346,12 @@ export function useXixiConversation(onTasksChanged: () => void, onNotice: (messa
         const nextDraft = advanceChatStream(currentDraft, event)
         if (nextDraft === currentDraft) return
         currentDraft = nextDraft
+        if (streamHasVisibleProgress(nextDraft)) setWaitingNotice('')
         setStream(nextDraft)
         setResponsePhase(nextDraft.phase === 'replying' ? 'replying' : 'thinking')
       }, transport.controller.signal)
       if (!isCurrent()) return false
+      setWaitingNotice('')
       if (result.requestId !== requestId || result.conversationId !== conversationId) throw new Error('回复与当前消息不一致，正在核对已保存的内容')
       setStream(null)
       setConversation(current => mergeConversation(current, result))
@@ -223,13 +362,16 @@ export function useXixiConversation(onTasksChanged: () => void, onNotice: (messa
         if (currentDraft.reasoningContent) setInterruptedReasoning(items => ({ ...items, [requestId]: currentDraft }))
         setResponsePhase('idle')
         setOutgoing(items => items.map(item => item.requestId === request.requestId ? { ...item, delivery: 'failed' } : item))
-        setError(result.error || '刚才没有完成，原文还在，可以重试')
+        const text = result.error || '刚才没有完成，原文还在，可以重试'
+        deliveryError.current = { requestId, text }
+        setError(text)
         return false
       }
       setInterruptedReasoning(items => Object.fromEntries(Object.entries(items).filter(([id]) => id !== requestId)))
       // Never discard the retry ID for a failed or uncertain turn. Completed
       // turns remain idempotent on the server if this cleanup is interrupted.
-      try { sessionStorage.setItem(PENDING_KEY, JSON.stringify(pendingRequests().filter(item => item.requestId !== request.requestId))) } catch { /* Retaining a completed ID is safe. */ }
+      try { await pendingStore.remove([request.requestId]) } catch { /* Retaining a completed ID is safe. */ }
+      if (!isCurrent()) return false
       setOutgoing(items => items.filter(item => item.requestId !== request.requestId))
       const operations = result.operations.filter(operation => operation.requestId === result.requestId && !operation.undoneAt)
       if (operations.length) notice.current(operations.at(-1)!.summary)
@@ -238,11 +380,14 @@ export function useXixiConversation(onTasksChanged: () => void, onNotice: (messa
       return true
     } catch (reason) {
       if (isCurrent()) {
+        setWaitingNotice('')
         if (currentDraft.reasoningContent) setInterruptedReasoning(items => ({ ...items, [request.requestId]: currentDraft }))
         setStream(null)
         setResponsePhase('idle')
         setOutgoing(items => items.map(item => item.requestId === request.requestId ? { ...item, delivery: 'failed' } : item))
-        setError(message(reason, '暂时没有收到回复，原文还在，可以重试'))
+        const text = message(reason, '暂时没有收到回复，原文还在，可以重试')
+        deliveryError.current = { requestId: request.requestId, text }
+        setError(text)
         // The connection can fail after a real write. Read durable messages and
         // receipts without resending the request or treating prose as a commit.
         try {
@@ -252,6 +397,13 @@ export function useXixiConversation(onTasksChanged: () => void, onNotice: (messa
             setConversation(current => mergeConversation(current, next))
             setLoadError('')
             changed.current()
+            if (completedChatRequests(next).has(request.requestId)) {
+              // The terminal SSE frame was lost, but SQLite confirms success.
+              // Return success to the original composer so its submitted draft
+              // is cleared normally; never replay the model or its writes.
+              try { await pendingStore.remove([request.requestId]) } catch { /* Refresh retries cleanup. */ }
+              return isCurrent()
+            }
           }
         } catch {
           if (isCurrent()) setLoadError('暂时无法核对已保存的变更，连接恢复后会重新读取')
@@ -259,19 +411,21 @@ export function useXixiConversation(onTasksChanged: () => void, onNotice: (messa
       }
       return false
     } finally {
+      scheduleTimeout.clearTimeout(progressTimer)
       if (activeTransport.current === transport) {
         activeTransport.current = null
         activeRequest.current = null
         busy.current = false
-        if (mounted.current) { setSending(false); setStream(null); setResponsePhase('idle') }
+        if (mounted.current) { setSending(false); setStream(null); setWaitingNotice(''); setResponsePhase('idle') }
       }
     }
-  }, [conversation, refreshStatus, acceptRetractions, interruptedReasoning])
+  }, [conversation, refreshStatus, acceptRetractions, interruptedReasoning, pendingStore])
 
   const retryMessage = useCallback(async (requestId: string) => {
     const request = outgoing.find(item => item.requestId === requestId)
-    if (!request || request.conversationId !== conversation?.conversationId) return false
-    return send(request.text, request.context, request.attachments)
+    const saved = conversation?.messages.find(item => item.role === 'user' && item.requestId === requestId && item.requestStatus === 'failed' && !item.retractedAt)
+    if ((!request || request.conversationId !== conversation?.conversationId) && !saved) return false
+    return send('', null, undefined, requestId)
   }, [outgoing, conversation?.conversationId, send])
 
   const retractMessage = useCallback(async (entry: ChatMessage) => {
@@ -288,12 +442,14 @@ export function useXixiConversation(onTasksChanged: () => void, onNotice: (messa
       if (!mounted.current) return false
       if (entry.requestId) {
         cancelledRequests.current.add(entry.requestId)
-        try { sessionStorage.setItem(PENDING_KEY, JSON.stringify(pendingRequests().filter(item => item.requestId !== entry.requestId))) } catch { /* The server also rejects retries of withdrawn turns. */ }
+        completionCallbacks.current.delete(entry.requestId)
+        try { await pendingStore.remove([entry.requestId]) } catch { /* The server also rejects retries of withdrawn turns. */ }
+        if (!mounted.current) return false
         setOutgoing(items => items.filter(item => item.requestId !== entry.requestId))
         setInterruptedReasoning(items => Object.fromEntries(Object.entries(items).filter(([id]) => id !== entry.requestId)))
         if (activeRequest.current === entry.requestId) {
           activeTransport.current?.controller.abort(); activeTransport.current = null
-          activeRequest.current = null; busy.current = false; setSending(false); setStream(null); setResponsePhase('idle')
+          activeRequest.current = null; busy.current = false; setSending(false); setStream(null); setWaitingNotice(''); setResponsePhase('idle')
         }
       }
       if (selectedId.current === conversationId) setConversation(current => {
@@ -308,7 +464,7 @@ export function useXixiConversation(onTasksChanged: () => void, onNotice: (messa
       retractInFlight.current = false
       if (mounted.current) setRetracting(null)
     }
-  }, [conversation])
+  }, [conversation, pendingStore])
 
   const newTopic = useCallback(async () => {
     if (busy.current || retractInFlight.current) return false
@@ -445,8 +601,10 @@ export function useXixiConversation(onTasksChanged: () => void, onNotice: (messa
       const next = await localApi<ConversationState>('/conversations/delete', { conversationId: id })
       if (!mounted.current) return false
       setTopics(items => items.filter(item => item.id !== id))
-      try { sessionStorage.setItem(PENDING_KEY, JSON.stringify(pendingRequests().filter(item => item.conversationId !== id))) } catch { /* Deleted conversations cannot accept a retry on the server. */ }
+      try { await pendingStore.removeConversation(id) } catch { /* Deleted conversations cannot accept a retry on the server. */ }
+      if (!mounted.current) return false
       setOutgoing(items => items.filter(item => item.conversationId !== id))
+      for (const item of outgoing) if (item.conversationId === id) completionCallbacks.current.delete(item.requestId)
       setInterruptedReasoning(items => Object.fromEntries(Object.entries(items).filter(([, draft]) => draft.conversationId !== id)))
       if (currentId === id) {
         selectedId.current = next.conversationId
@@ -466,7 +624,7 @@ export function useXixiConversation(onTasksChanged: () => void, onNotice: (messa
       busy.current = false
       if (mounted.current) setChangingTopic(false)
     }
-  }, [acceptRetractions, loadTopics])
+  }, [acceptRetractions, loadTopics, pendingStore, outgoing])
 
   const loadOlder = useCallback(async () => {
     if (readingOlder.current || !conversation?.hasOlder || conversation.oldestSeq == null) return false
@@ -502,17 +660,19 @@ export function useXixiConversation(onTasksChanged: () => void, onNotice: (messa
 
   const visibleConversation = useMemo(() => {
     if (!conversation) return null
-    const messages = [...conversation.messages]
+    const messages = conversation.messages.map(entry => entry.role === 'user' && entry.requestId && entry.requestStatus === 'failed' && !entry.retractedAt
+      ? { ...entry, delivery: 'failed' as const } : entry)
     for (const item of outgoing.filter(item => item.conversationId === conversation.conversationId)) {
+      if (completedRequests.current.has(item.requestId)) continue
       const index = messages.findIndex(entry => entry.role === 'user' && entry.requestId === item.requestId)
       if (index >= 0) {
         if (!messages[index].retractedAt) messages[index] = { ...messages[index], delivery: item.delivery }
-        } else messages.push({ id: `optimistic:${item.requestId}`, seq: item.seq ?? Math.max(0, ...messages.map(entry => entry.seq)) + 1, role: 'user', content: item.text, ...(item.attachments?.length ? { attachments: item.attachments } : {}), createdAt: item.createdAt ?? '', requestId: item.requestId, taskId: item.context.taskId, delivery: item.delivery })
+      } else messages.push({ id: `optimistic:${item.requestId}`, seq: item.seq ?? Math.max(0, ...messages.map(entry => entry.seq)) + 1, role: 'user', content: item.text, ...(item.attachments?.length ? { attachments: item.attachments } : {}), createdAt: item.createdAt ?? '', requestId: item.requestId, taskId: item.context.taskId, ...(item.context.taskId && isReceiptEstimateRequest(item.text) ? { inputKind: 'receipt-estimate' as const } : {}), delivery: item.delivery })
     }
     return { ...conversation, messages: messages.sort((a, b) => a.seq - b.seq) }
   }, [conversation, outgoing])
 
-  return { conversation: visibleConversation, stream, interruptedReasoning, status, loading, loadError, error, sending, responsePhase, changingTopic, undoing, retracting, topics, topicsLoading, topicsError, topicActionError, clearTopicActionError: () => setTopicActionError(''), olderLoading, olderError, busy: sending || changingTopic || Boolean(undoing) || Boolean(retracting), send, retryMessage, retractMessage, undo, newTopic, refresh, refreshStatus, markRead, loadTopics, selectTopic, renameTopic, deleteTopic, loadOlder }
+  return { conversation: visibleConversation, stream, interruptedReasoning, status, loading, loadError, error, waitingNotice, sending, preparingSend, responsePhase, changingTopic, undoing, retracting, topics, topicsLoading, topicsError, topicActionError, clearTopicActionError: () => setTopicActionError(''), olderLoading, olderError, busy: preparingSend || sending || changingTopic || Boolean(undoing) || Boolean(retracting), send, retryMessage, retractMessage, undo, newTopic, refresh, refreshStatus, markRead, loadTopics, selectTopic, renameTopic, deleteTopic, loadOlder }
 }
 
 function message(reason: unknown, fallback: string) { return reason instanceof Error ? reason.message : fallback }

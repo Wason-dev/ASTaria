@@ -1,6 +1,8 @@
 import { routineOccursOn, weekStart } from '../src/planner/weekCycle.ts'
-import { holidayRoutinesForDay } from '../src/planner/model.ts'
-import { createHash } from 'node:crypto'
+import { holidayRoutinesForDay, offCampusRoutinesForDay } from '../src/planner/model.ts'
+import { sha256Hex } from './portable.mjs'
+import { timingViolation } from './taskTiming.mjs'
+import { replanRelatedTasks } from './replanRelations.mjs'
 import { ValidationError, knownKeys, text, identifier, choice, day, dateTime, clockTime } from './validation.mjs'
 
 const STATE_KEY = 'planner-v1'
@@ -57,7 +59,12 @@ export function validateDayEvents(events) {
   if (new Set(values.map(event => event.id)).size !== values.length) fail('单日活动标识不可重复')
 }
 function routineValue(input) {
-  knownKeys(input, ['id', 'title', 'kind', 'weekdays', 'start', 'end', 'location', 'items', 'enabled', 'weekCycle', 'weekAnchor'], '固定安排')
+  knownKeys(input, ['id', 'title', 'kind', 'weekdays', 'start', 'end', 'location', 'items', 'enabled', 'weekCycle', 'weekAnchor', 'courseInfo'], '固定安排')
+  let courseInfo
+  if (input.courseInfo !== undefined) {
+    knownKeys(input.courseInfo, ['period', 'teacher', 'classGroup', 'note'], '课程信息')
+    courseInfo = Object.fromEntries(Object.entries({ period: 80, teacher: 160, classGroup: 160, note: 500 }).map(([key, limit]) => [key, text(input.courseInfo[key], '课程信息', limit, { empty: true })]))
+  }
   timeRange(input.start, input.end)
   const cycle = choice(input.weekCycle, ['weekly', 'odd', 'even'], '重复周次', 'weekly')
   if (cycle !== 'weekly' && (!input.weekAnchor || weekStart(input.weekAnchor) !== input.weekAnchor)) fail('隔周安排需要明确第1周的周一日期')
@@ -66,6 +73,7 @@ function routineValue(input) {
   return {
     id: identifier(input.id), title: text(input.title, '安排名称', 160), kind: choice(input.kind, ['class', 'available', 'break'], '安排类型'),
     ...(cycle !== 'weekly' ? { weekCycle: cycle, weekAnchor: input.weekAnchor } : {}),
+    ...(courseInfo ? { courseInfo } : {}),
     weekdays: [...input.weekdays].sort((a, b) => a - b), start: input.start, end: input.end,
     location: text(input.location, '地点', 160, { empty: true }), items: strings(input.items, '携带物品'), enabled: boolean(input.enabled, '启用状态'),
   }
@@ -98,7 +106,7 @@ function weekdayReplacementValue(input) {
 }
 function weekdayRoutineId(originalId, weekday, usedIds) {
   // The bounded digest supports even a maximum-length original identifier.
-  const base = `weekday-${weekday}-${createHash('sha256').update(originalId).digest('hex').slice(0, 24)}`
+  const base = `weekday-${weekday}-${sha256Hex(originalId).slice(0, 24)}`
   let id = base, suffix = 0
   while (usedIds.has(id)) id = `${base}-${++suffix}`
   usedIds.add(id)
@@ -126,19 +134,19 @@ export function validateDayExceptions(exceptions) {
     day(date)
     knownKeys(exception, ['date', 'kind', 'sourceWeekday', 'routines'], '日历例外')
     if (day(exception.date) !== date) fail('日历例外日期不一致')
-    choice(exception.kind, ['holiday', 'cancelled', 'rescheduled', 'restored'], '日历例外类型')
+    choice(exception.kind, ['holiday', 'free-day', 'cancelled', 'off-campus', 'rescheduled', 'restored'], '日历例外类型')
     if (exception.kind === 'rescheduled') {
       sourceWeekdayValue(exception.sourceWeekday)
       if (!Array.isArray(exception.routines) || exception.routines.length > limits.routines) fail('调课快照无效')
       if (new Set(exception.routines.map(item => item?.id)).size !== exception.routines.length) fail('调课快照标识重复')
       for (const routine of exception.routines) routineValue(routine)
-    } else if (exception.kind === 'holiday') {
-      if (exception.sourceWeekday !== undefined) fail('假期不应包含来源课表')
+    } else if (['holiday', 'free-day', 'off-campus'].includes(exception.kind)) {
+      if (exception.sourceWeekday !== undefined) fail('日历例外不应包含来源课表')
       if (exception.routines !== undefined) {
         if (!Array.isArray(exception.routines) || exception.routines.length > limits.routines) fail('假期空档快照无效')
         if (new Set(exception.routines.map(item => item?.id)).size !== exception.routines.length) fail('假期空档标识重复')
         for (const routine of exception.routines) {
-          if (routineValue(routine).kind === 'class') fail('假期空档不能包含课程')
+          if (routineValue(routine).kind === 'class') fail('无课日期快照不能包含课程')
         }
       }
     } else if (exception.sourceWeekday !== undefined || exception.routines !== undefined) fail('该例外不应包含来源课表')
@@ -147,7 +155,8 @@ export function validateDayExceptions(exceptions) {
 function datedRoutines(state, date) {
   const exception = state.dayExceptions?.[date]
   if (exception) return exception.kind === 'rescheduled' ? exception.routines
-    : exception.kind === 'holiday' ? exception.routines ?? holidayRoutinesForDay(state, date)
+    : ['holiday', 'free-day'].includes(exception.kind) ? exception.routines ?? holidayRoutinesForDay(state, date)
+      : exception.kind === 'off-campus' ? exception.routines ?? offCampusRoutinesForDay(state, date)
       : exception.kind === 'restored' ? state.routines.filter(routine => routineOccursOn(routine, date)) : []
   return state.dayOverrides?.[date]?.routines ?? state.routines.filter(routine => routineOccursOn(routine, date))
 }
@@ -249,6 +258,7 @@ export function createPlannerStore({ db, transaction, getTask, listTasks, now = 
   const requireTask = (id, unfinished = false) => {
     const task = getTask(id)
     if (!task || task.deletedAt) fail('安排关联的任务不存在或已删除', 409)
+    if (unfinished && task.kind === 'reminder') fail('这是日期提醒，不能作为待办占用任务时间；准备工作应记录为关联任务', 409)
     if (unfinished && !activeTask(task)) fail('已完成或已放下的任务不能继续安排', 409)
     return task
   }
@@ -257,9 +267,38 @@ export function createPlannerStore({ db, transaction, getTask, listTasks, now = 
   }
   function validateRoutineOccupancy(routine, state) {
     if (!routine.enabled || routine.kind === 'available') return
-    if (state.blocks.some(block => !state.dayOverrides?.[block.date] && !state.dayExceptions?.[block.date] && routineOccursOn(routine, block.date) && occupiesTime(getTask(block.taskId)) && fixedConflicts(routine, block))) fail('固定安排与已有任务时间重叠，请先调整任务安排', 409)
+    const instant = now().getTime()
+    for (const block of state.blocks) {
+      const exception = state.dayExceptions?.[block.date]
+      // Restored dates use the weekly timetable; other exceptions and legacy
+      // templates have their own dated schedules instead.
+      if (exception ? exception.kind !== 'restored' : state.dayOverrides?.[block.date]) continue
+      if (!routineOccursOn(routine, block.date) || !fixedConflicts(routine, block)) continue
+      // History remains intact, but an overlap that has already ended cannot
+      // prevent a new weekly schedule, even if the task itself is still running.
+      const overlapEnd = routine.end < block.end ? routine.end : block.end
+      if (localInstant(block.date, overlapEnd) <= instant) continue
+      const task = getTask(block.taskId)
+      if (task?.relations?.some(relation => relation.kind === 'event' && relation.id === routine.id)) continue
+      if (occupiesTime(task)) fail(`固定安排与已有任务时间重叠：${block.date} ${block.start}–${block.end}「${task.title}」。请先调整任务安排`, 409)
+    }
   }
-  function validateBlock(block, state, { restoring = false } = {}) {
+  function syncFixedConflicts(state, date, range, instant, block) {
+    const exception = state.dayExceptions?.[date]
+    // Restored dates use the periodic timetable. Dated snapshots and events
+    // are historical facts and keep their full conflict checks during sync.
+    const weekly = exception ? exception.kind === 'restored' : !state.dayOverrides?.[date]
+    const conflicts = (routine, periodic) => {
+      // Explicit blocks keep their clock overlap check before resolving dated
+      // routine instants, including unrelated clocks in a DST transition.
+      if (!routine.enabled || routine.kind === 'available' || block && !fixedConflicts(routine, block)) return false
+      const fixed = { start: localInstant(date, routine.start), end: localInstant(date, routine.end) }
+      return overlaps(range, fixed) && (!periodic || Math.min(range.end, fixed.end) > instant)
+    }
+    return datedRoutines(state, date).some(routine => conflicts(routine, weekly))
+      || (state.dayEvents ?? []).some(event => event.date === date && conflicts({ ...event, kind: 'class', enabled: true }, false))
+  }
+  function validateBlock(block, state, { restoring = false, syncInstant } = {}) {
     const task = requireTask(block.taskId, !restoring)
     // A done block is still a record of occupied time. Dropped history remains
     // non-occupying, so restoring it does not introduce an active conflict.
@@ -271,8 +310,14 @@ export function createPlannerStore({ db, transaction, getTask, listTasks, now = 
       }
     }
     const range = blockRange(block), deadline = dueLimit(task.due)
+    const relationState = { ...state, blocks: [...state.blocks.filter(item => item.id !== block.id), block] }
+    const violation = timingViolation(task, block, relationState, listTasks())
+    if (violation) fail(`安排不符合事项先后关系：${JSON.stringify(violation)}`, 409)
     if (deadline !== null && Number.isFinite(deadline) && range.end > deadline) fail('安排结束时间超过了任务截止时间', 409)
-    if (routinesOn(state, block.date).some(routine => fixedConflicts(routine, block))) fail('这个时间已有课程、休息或固定活动', 409)
+    // Only sync may retain an ended periodic overlap; ordinary placement and
+    // restore validation continue to check the complete routine occupancy.
+    if (syncInstant === undefined ? routinesOn(state, block.date).some(routine => fixedConflicts(routine, block))
+      : syncFixedConflicts(state, block.date, range, syncInstant, block)) fail('这个时间已有课程、休息或固定活动', 409)
     if (state.blocks.some(other => other.id !== block.id && occupiesTime(getTask(other.taskId)) && overlaps(blockRange(other), range))) fail('这个时间已有其他任务安排', 409)
     const plannedTasks = new Set(state.blocks.filter(other => other.id !== block.id).map(other => other.taskId))
     plannedTasks.add(block.taskId)
@@ -421,7 +466,7 @@ export function createPlannerStore({ db, transaction, getTask, listTasks, now = 
         }
         case 'set-day-exception': {
           const start = day(action.date), end = day(action.endDate ?? action.date)
-          const kind = choice(action.kind, ['holiday', 'cancelled', 'rescheduled', 'restored'], '日历例外类型')
+          const kind = choice(action.kind, ['holiday', 'free-day', 'cancelled', 'off-campus', 'rescheduled', 'restored'], '日历例外类型')
           if (end < start) fail('结束日期不能早于开始日期')
           if (kind !== 'rescheduled' && action.sourceWeekday !== undefined) fail('只有调课可以指定来源星期')
           const sourceWeekday = kind === 'rescheduled' ? sourceWeekdayValue(action.sourceWeekday) : undefined
@@ -436,9 +481,10 @@ export function createPlannerStore({ db, transaction, getTask, listTasks, now = 
           }
           state.dayExceptions ??= {}
           for (const date of dates) {
-            const exception = { date, kind, ...(kind === 'rescheduled' ? {
+          const exception = { date, kind, ...(kind === 'rescheduled' ? {
               sourceWeekday, routines: state.routines.filter(routine => routineOccursOn(routine, date, sourceWeekday)).map(routineValue),
-            } : kind === 'holiday' ? { routines: holidayRoutinesForDay(state, date).map(routineValue) } : {}) }
+          } : ['holiday', 'free-day'].includes(kind) ? { routines: holidayRoutinesForDay(state, date).map(routineValue) }
+            : kind === 'off-campus' ? { routines: offCampusRoutinesForDay(state, date).map(routineValue) } : {}) }
             if (JSON.stringify(state.dayExceptions[date]) === JSON.stringify(exception) && !state.dayOverrides?.[date]) continue
             state.dayExceptions[date] = exception
             if (state.dayOverrides?.[date]) delete state.dayOverrides[date]
@@ -505,6 +551,7 @@ export function createPlannerStore({ db, transaction, getTask, listTasks, now = 
         }
         default: fail('不支持的安排操作')
       }
+      if (!deferBlockValidation && action.type !== 'check-item') replanRelatedTasks(JSON.parse(before), state, listTasks(), now(), new Set(action.type === 'save-block' ? [action.block.taskId] : []))
       if (JSON.stringify(state) === before) return state
       if (!Number.isSafeInteger(state.revision + 1)) fail('安排版本超出范围', 409)
       state.revision += 1
@@ -522,6 +569,7 @@ export function createPlannerStore({ db, transaction, getTask, listTasks, now = 
     return transaction(() => {
       let state = getPlanner()
       if (state.revision !== expectedRevision) fail('安排已在其他窗口更新，请刷新后重试', 409)
+      const beforeRelations = structuredClone(state)
       const savedIds = new Set()
       for (const action of actions) {
         const blockId = action?.type === 'save-block' ? action.block?.id : action?.type === 'delete-block' ? action.id : null
@@ -529,7 +577,9 @@ export function createPlannerStore({ db, transaction, getTask, listTasks, now = 
         state = applyPlannerAction(action, state.revision, true)
         if (action.type === 'save-block') savedIds.add(action.block.id)
       }
-      for (const block of state.blocks) if (savedIds.has(block.id)) validateBlock(block, state)
+      replanRelatedTasks(beforeRelations, state, listTasks(), now(), new Set(actions.filter(action => action.type === 'save-block').map(action => action.block.taskId)))
+      for (const block of state.blocks) if (savedIds.has(block.id) || JSON.stringify(beforeRelations.blocks.find(item => item.id === block.id)) !== JSON.stringify(block)) validateBlock(block, state)
+      save(state)
       return state
     })
   }
@@ -567,6 +617,15 @@ export function createPlannerStore({ db, transaction, getTask, listTasks, now = 
     }
     validateBlock(block, state)
     return updatePlanner({ type: 'save-block', block }, state.revision)
+  }
+  function syncTaskRelations(before, after) {
+    if (!before || JSON.stringify(before.relations ?? []) === JSON.stringify(after.relations ?? [])) return
+    const original = getPlanner(), state = structuredClone(original), tasks = listTasks()
+    replanRelatedTasks(original, state, tasks, now(), new Set(), tasks.map(task => task.id === before.id ? before : task))
+    if (JSON.stringify(state.blocks) === JSON.stringify(original.blocks)) return
+    for (const block of state.blocks) if (JSON.stringify(original.blocks.find(item => item.id === block.id)) !== JSON.stringify(block)) validateBlock(block, state)
+    state.revision += 1
+    save(state)
   }
   // Only durable operation snapshots call this, never arbitrary browser input.
   function restorePlanner(snapshot, expectedRevision) {
@@ -636,7 +695,8 @@ export function createPlannerStore({ db, transaction, getTask, listTasks, now = 
   function validateSyncState() {
     const state = getPlanner()
     validateState(state)
-    for (const block of state.blocks) validateBlock(block, state, { restoring: true })
+    const instant = now().getTime()
+    for (const block of state.blocks) validateBlock(block, state, { restoring: true, syncInstant: instant })
     // A task's explicit startAt also occupies time when it has no planner block.
     const planned = new Set(state.blocks.map(block => block.taskId))
     const implicit = listTasks().filter(task => !planned.has(task.id)).map(task => ({ task, range: taskRange(task) }))
@@ -649,11 +709,10 @@ export function createPlannerStore({ db, transaction, getTask, listTasks, now = 
       cursor.setHours(0, 0, 0, 0)
       while (cursor.getTime() < range.end) {
         const date = `${cursor.getFullYear()}-${String(cursor.getMonth() + 1).padStart(2, '0')}-${String(cursor.getDate()).padStart(2, '0')}`
-        if (routinesOn(state, date).some(routine => routine.enabled && routine.kind !== 'available'
-          && overlaps(range, { start: localInstant(date, routine.start), end: localInstant(date, routine.end) }))) fail('事项的开始时间与课程、休息或固定活动冲突', 409)
+        if (syncFixedConflicts(state, date, range, instant)) fail('事项的开始时间与课程、休息或固定活动冲突', 409)
         cursor.setDate(cursor.getDate() + 1)
       }
     }
   }
-  return { getPlanner, updatePlanner, updatePlannerBatch, removeTask, syncRecurringTaskPlan, restorePlanner, validateStoredState, validateSyncState }
+  return { getPlanner, updatePlanner, updatePlannerBatch, removeTask, syncRecurringTaskPlan, syncTaskRelations, restorePlanner, validateStoredState, validateSyncState }
 }

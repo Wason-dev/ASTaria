@@ -29,6 +29,8 @@ const call = (name, args) => ({ choices: [{ message: { role: 'assistant', conten
   tool_calls: [{ id: randomUUID(), type: 'function', function: { name, arguments: JSON.stringify(args) } }] } }] })
 const readSpan = () => call('read_planner', { date: START, days: 7 })
 const exceptionCall = (kind, revision, evidence) => call('set_calendar_exception', { date: START, endDate: END, kind, expectedRevision: revision, evidence })
+const excursionCall = (revision, evidence) => call('save_day_excursion', { expectedRevision: revision, evidence,
+  event: { title: '秋游', date: START, start: '08:00', end: '18:00', location: '校外', items: ['水'] } })
 const contextReceipt = request => JSON.parse(request.messages.findLast(message => message.role === 'tool').content)
 const storedMessages = db => db.listMessages('main', { limit: 200 })
 const toolReceipts = db => storedMessages(db).filter(message => message.role === 'tool').map(message => JSON.parse(message.content))
@@ -115,6 +117,46 @@ test('a holiday span is applied through the assistant chat and reported in its e
   assert.deepEqual(slots(routinesForDay(state, OUTSIDE)), [['09:00', '10:00', '物理实验'], ['18:00', '20:00', '晚自习']])
   // Two hours of evening availability remain outside the span.
   assert.equal(dayCapacity(state, f.db.listTasks(), OUTSIDE, NOW).totalMin, 120)
+})
+
+test('析熙 preserves the user-facing 空闲 label while applying the same window policy as 假期', async t => {
+  const f = fixture(t), before = f.db.getPlanner()
+  f.script.push(readSpan(), request => exceptionCall('free-day', contextReceipt(request).revision, '10月1日到10月7日设为空闲'),
+    answer('10月1日到10月7日已标为空闲，按假期相同规则移除课程并保留可安排时段'))
+  const result = await f.chat(input('10月1日到10月7日设为空闲'))
+  assert.equal(result.status, 'completed')
+  assert.equal(result.execution.status, 'verified')
+  assert.equal(result.operations[0].summary, '2026-10-01 至 2026-10-07 空闲，常规课程已移除')
+  const state = f.db.getPlanner()
+  assert.ok(SPAN.every(date => state.dayExceptions[date].kind === 'free-day'))
+  const holidayBaseline = structuredClone(state)
+  for (const date of SPAN) f.db.updatePlanner({ type: 'set-day-exception', date, kind: 'holiday' }, f.db.getPlanner().revision)
+  const holidayState = f.db.getPlanner()
+  for (const date of SPAN) {
+    assert.deepEqual(state.dayExceptions[date].routines, holidayState.dayExceptions[date].routines)
+    assert.deepEqual(dayCapacity(state, f.db.listTasks(), date, NOW), dayCapacity(holidayState, f.db.listTasks(), date, NOW))
+  }
+  assert.equal(holidayBaseline.dayExceptions[START].kind, 'free-day', 'the saved exception keeps its selected label')
+})
+
+test('a long off-campus day removes lessons, keeps evening availability and reports the impact', async t => {
+  const f = fixture(t)
+  f.db.updatePlanner({ type: 'save-routine', routine: { id: 'thursday-available', title: '学校空档', kind: 'available', weekdays: [4], start: '08:00', end: '23:00', location: '', items: [], enabled: true } }, f.db.getPlanner().revision)
+  f.script.push(readSpan(), request => excursionCall(contextReceipt(request).revision, '明天秋游到晚上六点都没时间，学校课程不安排，但晚上还可能有空'),
+    answer('已保存秋游：当天课程已移除，18:00后保留可安排时间'))
+  const result = await f.chat(input('明天秋游到晚上六点都没时间，学校课程不安排，但晚上还可能有空'))
+  assert.equal(result.execution.status, 'verified')
+  const state = f.db.getPlanner(), exception = state.dayExceptions[START]
+  assert.equal(exception.kind, 'off-campus')
+  assert.ok(exception.routines.every(row => row.kind === 'available' || row.kind === 'break'))
+  assert.deepEqual(state.dayEvents.map(event => [event.title, event.start, event.end]), [['校庆典礼', '15:00', '16:00'], ['秋游', '08:00', '18:00']])
+  const receipt = f.db.listOperations({ requestId: result.requestId })[0]
+  assert.match(receipt.summary, /全天外出/u)
+  const tool = toolReceipts(f.db).at(-1)
+  assert.equal(tool.calendarImpact.remainingMin, 300)
+  assert.deepEqual(tool.calendarImpact.remainingWindows, [{ start: '18:00', end: '23:00' }])
+  assert.deepEqual(tool.removedClasses.map(row => row.title), ['物理实验'])
+  assert.equal(tool.savedEvents[0].title, '秋游')
 })
 
 test('a restored span brings the weekly timetable back and blocks replaying the older holiday receipt', async t => {

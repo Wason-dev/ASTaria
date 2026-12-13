@@ -7,13 +7,15 @@ export type Routine = {
   weekCycle?: 'weekly' | 'odd' | 'even'
   /** Monday of school week 1, explicit for alternating schedules. */
   weekAnchor?: string
+  /** Verified timetable information; separate from the packing checklist. */
+  courseInfo?: { period: string; teacher: string; classGroup: string; note: string }
   /** Present only on the read projection of a single-date fixed event. */
   sourceDate?: string
 }
 export type DayEvent = { id: string; title: string; date: string; start: string; end: string; location: string; items: string[] }
 /** A weekday snapshot; manual template saves refresh future dates, assistant edits require explicit synchronization. */
 export type DayTemplateOverride = { date: string; sourceWeekday: number; routines: Routine[] }
-export type DayException = { date: string; kind: 'holiday' | 'cancelled' | 'rescheduled' | 'restored'; sourceWeekday?: number; routines?: Routine[] }
+export type DayException = { date: string; kind: 'holiday' | 'free-day' | 'cancelled' | 'off-campus' | 'rescheduled' | 'restored'; sourceWeekday?: number; routines?: Routine[] }
 export type WeekdayRoutineReplacement = {
   routineId: string; title: string; kind: RoutineKind; location?: string; items?: string[]
 }
@@ -30,6 +32,11 @@ export type PlannerState = {
   dayEvents?: DayEvent[]
   /** Read-only API projection of the shared per-session completion history. */
   completedFreeTimeSessions?: Record<string, string>
+  /** Read-only projection of Xixi's explanations for placed tasks. The server
+   * only includes entries that still match the current schedule and task
+   * revision, so stale wording never reaches the workbench. Older servers omit
+   * the field; consumers must treat it as optional. */
+  scheduleExplanations?: Record<string, string[]>
 }
 export type PlannerAction =
   | { type: 'set-first-week-monday'; date: string }

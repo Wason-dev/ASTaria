@@ -6,6 +6,7 @@ const { mkdtempSync, mkdirSync } = require('node:fs')
 const { readFile, writeFile, realpath } = require('node:fs/promises')
 const { watchWindowButtons } = require('./window-buttons.cjs')
 const { createNetFetch } = require('./net-fetch.cjs')
+const { createStartupServices } = require('./startupServices.cjs')
 
 const resourceRoot = path.join(process.resourcesPath, 'app')
 let window
@@ -17,10 +18,17 @@ let updateTimer
 let updates
 let reminders
 let sync
+let startupServices
 const smokeTest = process.argv.includes('--smoke-test')
+function windowBackground(theme = service?.windowTheme()) {
+  return theme === 'light' ? '#f8f6f2' : '#050506'
+}
 function updateWindowTheme() {
   if (process.platform === 'win32' && window && !window.isDestroyed()) {
+    window.setBackgroundColor(windowBackground())
     window.setTitleBarOverlay({ color: '#00000000', symbolColor: service.windowTheme() === 'light' ? '#30343a' : '#eeeae3', height: 28 })
+  } else if (window && !window.isDestroyed()) {
+    window.setBackgroundColor(windowBackground())
   }
 }
 // The acceptance run must never open the user's SQLite file or Keychain.
@@ -88,6 +96,7 @@ async function start() {
     })
   } else {
     service = createLocalService({
+      compatibleVault: secrets.providerVault,
       vault: process.platform === 'win32' ? secrets.apiVault : createKeychain(DATA_DIRECTORY, { binaryPath: path.join(resourceRoot, 'bin/astaria-keychain'), binarySha256: build.nativeHelpers?.keychainSha256 }),
       onMutation: () => { reminders?.schedule(); updateWindowTheme() },
     })
@@ -110,7 +119,6 @@ async function start() {
         if (window && !window.isDestroyed()) void window.webContents.executeJavaScript("window.dispatchEvent(new Event('astaria-local-data-change'))").catch(() => {})
       },
     })
-    sync.start()
     powerMonitor.on('resume', () => { void sync.run() })
   }
   const updateStateFile = path.join(app.getPath('userData'), 'update-check.json')
@@ -142,9 +150,12 @@ async function start() {
     const { createReminderService, nativeReminderRunner } = await import(pathToFileURL(path.join(resourceRoot, 'desktop/reminders.mjs')).href)
     reminders = createReminderService({ stateFile: path.join(app.getPath('userData'), 'system-reminders.json'),
       snapshot: service.reminderSnapshot, run: nativeReminderRunner(path.join(resourceRoot, 'bin/ASTariaReminders.app/Contents/MacOS/astaria-reminders')) })
-    void reminders.initialize()
     powerMonitor.on('resume', () => reminders.schedule())
   }
+  startupServices = createStartupServices({
+    startSync: () => sync?.start(),
+    initializeReminders: () => reminders?.initialize(),
+  })
   const token = randomBytes(32).toString('hex')
   desktopServer = createDesktopServer({ root: path.join(resourceRoot, 'dist'), service, token, updates, reminders, sync, port: smokeTest ? 0 : undefined })
   const url = await desktopServer.listen()
@@ -155,11 +166,26 @@ async function start() {
   }
   session.defaultSession.setPermissionRequestHandler((contents, permission, callback) => callback(clipboardWrite(contents, permission)))
   session.defaultSession.setPermissionCheckHandler((contents, permission) => clipboardWrite(contents, permission))
-  Menu.setApplicationMenu(process.platform === 'win32' ? null : Menu.buildFromTemplate([
-    { role: 'appMenu', label: 'ASTaria' },
+  const navigate = action => {
+    if (!window || window.isDestroyed()) return
+    try { if (new URL(window.webContents.getURL()).origin !== appOrigin) return } catch { return }
+    void window.webContents.executeJavaScript(`window.dispatchEvent(new CustomEvent('astaria-native-menu',{detail:${JSON.stringify(action)}}))`).catch(() => {})
+  }
+  const destination = (label, accelerator, action) => ({ id: `astaria-${action}`, label, accelerator, click: () => navigate(action) })
+  Menu.setApplicationMenu(Menu.buildFromTemplate([
+    ...(process.platform === 'darwin' ? [{ role: 'appMenu', label: 'ASTaria' }] : []),
+    { label: '文件', submenu: [destination('新建对话', 'CmdOrCtrl+Shift+N', 'new-conversation'), { type: 'separator' }, { role: 'close', label: '关闭窗口' }] },
     { role: 'editMenu', label: '编辑' },
-    { label: '显示', submenu: [{ role: 'reload', label: '刷新页面' }, { role: 'togglefullscreen', label: '切换全屏' }] },
+    { label: '显示', submenu: [
+      destination('首页', 'CmdOrCtrl+1', 'home'), destination('工作台', 'CmdOrCtrl+2', 'workbench'),
+      destination('日程', 'CmdOrCtrl+3', 'schedule'), destination('余时', 'CmdOrCtrl+4', 'free-time'),
+      destination('设置', 'CmdOrCtrl+,', 'settings'), { type: 'separator' },
+      destination('展开 / 收起析熙', 'CmdOrCtrl+L', 'toggle-chat'), { type: 'separator' },
+      { role: 'reload', label: '刷新页面' },
+      ...(process.platform === 'darwin' ? [] : [{ role: 'togglefullscreen', label: '切换全屏' }])
+    ] },
     { role: 'windowMenu', label: '窗口' },
+    { label: '帮助', submenu: [{ label: 'ASTaria 官网与使用说明', click: () => { void shell.openExternal('https://astaria.space') } }] },
   ]))
   window = new BrowserWindow({
     width: 1440,
@@ -167,7 +193,12 @@ async function start() {
     minWidth: 1024,
     minHeight: 720,
     show: false,
-    backgroundColor: '#050608',
+    // Keep the native backing in the same opaque palette as the root scene.
+    // During a macOS window move/resize Chromium can briefly present that
+    // backing before the transparent WebGL layer is repainted; a mismatched
+    // black backing is visible as a full-window flash.
+    backgroundColor: windowBackground(),
+    paintWhenInitiallyHidden: true,
     title: 'ASTaria',
     // Keep full-size content and control the native buttons ourselves. The
     // built-in customButtonsOnHover hit area can hide the buttons as soon as
@@ -187,9 +218,13 @@ async function start() {
       sandbox: true,
       webSecurity: true,
       allowRunningInsecureContent: false,
+      // A dragged native window may be treated as occluded for a frame. Do
+      // not let background throttling turn that compositor frame into black.
+      backgroundThrottling: false,
     },
   })
   if (process.platform === 'win32') {
+    window.setMenuBarVisibility(false)
     window.webContents.on('before-input-event', (event, input) => {
       if (input.type !== 'keyDown') return
       if (input.key === 'F11') { event.preventDefault(); window.setFullScreen(!window.isFullScreen()) }
@@ -218,7 +253,12 @@ async function start() {
       externalLink(target)
     }
   })
-  window.once('ready-to-show', () => window?.show())
+  window.once('ready-to-show', () => {
+    window?.show()
+    // first paint precedes these initial scans/helper launches; normal resume,
+    // manual refresh, mutations and the existing 30-second sync period remain.
+    setImmediate(() => { if (!quitting) startupServices?.start() })
+  })
   window.on('closed', () => {
     clearTimeout(updateTimer)
     window = null
@@ -295,6 +335,7 @@ app.on('window-all-closed', () => app.quit())
 app.on('before-quit', event => {
   if (quitting) return
   quitting = true
+  startupServices?.close()
   clearTimeout(updateTimer)
   updates?.close()
   event.preventDefault()

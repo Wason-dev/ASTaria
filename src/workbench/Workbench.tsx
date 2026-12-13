@@ -1,5 +1,9 @@
+import { FocusPages } from './FocusPages'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
+import { collectionProgress, collectionRemaining, taskEntries } from '../domain/taskCollections'
+import type { TaskEntry } from '../domain/taskCollections'
+import { CollectionIcon, useTaskCollections } from '../ui/TaskCollectionDialog'
 import type { Task, TaskStatus } from '../domain/task'
 import type { useSpatialTasks } from '../spatial/useSpatialTasks'
 import { agendaDate, deadlineLabel } from '../home/agenda'
@@ -25,12 +29,14 @@ import { useChatAttachment } from '../xixi/useChatAttachment'
 import { useChatImageDropTarget } from '../xixi/ChatImageDrop'
 import { useGlassHover } from './useGlassHover'
 import { ConversationLog } from '../xixi/ConversationLog'
+import { ContextMeter } from '../xixi/ContextMeter'
 import { restoreWithdrawnDraft } from '../xixi/draft'
 import { ConversationMenu } from '../xixi/ConversationMenu'
 import { TaskHandoff } from '../xixi/CompanionPanel'
 import type { Handoff } from '../xixi/companionTypes'
 import { TaskSteps } from './TaskSteps'
 import type { XixiConversation } from '../xixi/useXixiConversation'
+import { useChatDraftCompletion } from '../xixi/useXixiConversation'
 import type { ChatAttachment } from '../xixi/types'
 import './workbench.css'
 import './readability.css'
@@ -49,7 +55,8 @@ function Glass({ appearance, children, className = '' }: { appearance: Appearanc
 }
 
 export function Workbench(props: Props & { appearance: ReturnType<typeof useAppearance> }) {
-  const { appearance } = props
+  const phone = Boolean(document.documentElement.dataset.mobile)
+  const appearance = { ...props.appearance, value: phone ? { ...props.appearance.value, radius: 20 } : props.appearance.value }
   const hover = useGlassHover(props.active)
   const style = {
     '--wb-width': `${appearance.value.width}px`, '--wb-font': `${appearance.value.font}px`,
@@ -58,6 +65,8 @@ export function Workbench(props: Props & { appearance: ReturnType<typeof useAppe
     '--wb-shadow': appearance.value.shadow / 100, '--wb-background': 1 - appearance.value.background / 100,
     '--wb-columns': appearance.value.columns,
     '--wb-backdrop-filter': glassBlurFilter(appearance.value.backgroundBlur),
+    // Small CSS glass details (tooltips) follow the chosen material blur.
+    '--wb-material-blur': glassBlurFilter(appearance.value.blur),
   } as CSSProperties
   return <GlassSamplingContext.Provider value={props.active}><section className="workbench" {...hover} data-theme={appearance.value.theme} data-active={props.active} aria-label="工作台" inert={!props.active} aria-hidden={!props.active} style={style}>
     <div className="wb-background" aria-hidden="true" />
@@ -69,6 +78,7 @@ function WorkbenchContent({ active, data, now, onCapture, onNotice, appearance, 
   appearance: Appearance
 }) {
   const preview = false
+  const [focusPage, setFocusPage] = useState(0)
   const timer = useFocusTimer('astaria-focus-v1', active)
   const planner = usePlanner(active)
   const tasks = data.tasks
@@ -97,7 +107,10 @@ function WorkbenchContent({ active, data, now, onCapture, onNotice, appearance, 
     return totals
   }, [tasks, now, scheduleBlocks, completedFreeTimeSessions])
   const groups = useMemo(() => taskGroups(tasks, now, scheduleBlocks, completedFreeTimeSessions), [tasks, now, scheduleBlocks, completedFreeTimeSessions])
-  const briefing = useMemo(() => buildWorkbenchBriefing(tasks, now, timer.durations.focusMin, timer.getSpentMs, scheduledMinutes, scheduleBlocks, completedFreeTimeSessions), [tasks, now, timer.durations.focusMin, timer.getSpentMs, timer.session, scheduledMinutes, scheduleBlocks, completedFreeTimeSessions])
+  // The planner already refreshes this optional projection with its existing
+  // snapshot reads; the workbench only forwards it, never fetches it again.
+  const scheduleExplanations = planner.state?.scheduleExplanations
+  const briefing = useMemo(() => buildWorkbenchBriefing(tasks, now, timer.durations.focusMin, timer.getSpentMs, scheduledMinutes, scheduleBlocks, completedFreeTimeSessions, scheduleExplanations), [tasks, now, timer.durations.focusMin, timer.getSpentMs, timer.session, scheduledMinutes, scheduleBlocks, completedFreeTimeSessions, scheduleExplanations])
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [selectedSession, setSelectedSession] = useState<{ id?: string; taskId: string; date: string; start: string; end: string } | undefined>(undefined)
   const selectedSessionId = selectedSession?.id
@@ -232,6 +245,7 @@ function WorkbenchContent({ active, data, now, onCapture, onNotice, appearance, 
     const finish = () => {
       // Restore focus after React has committed the new, non-inert stage.
       selectionFocus.current = { returning: selectionPending.current === null, previousId: selectedId }
+      setFocusPage(0)
       setSelectedId(selectionPending.current)
       setSelectedSession(nextSession ? { ...nextSession } : undefined)
       if (selectionPending.current) timer.selectTask(selectionPending.current)
@@ -308,6 +322,7 @@ function WorkbenchContent({ active, data, now, onCapture, onNotice, appearance, 
   }
   const askForSteps = () => {
     if (!selected) return
+    setFocusPage(2)
     setAssistance({ taskId: selected.id, text: `请把「${selected.title}」拆成可以逐项勾选的任务步骤，保存在当前事项中。作业要求：`, revision: Date.now() })
   }
   const reopen = async (task: Task) => {
@@ -334,11 +349,29 @@ function WorkbenchContent({ active, data, now, onCapture, onNotice, appearance, 
     } catch (reason) { setError(reason instanceof Error ? reason.message : '完成状态尚未撤回，请重试') }
     finally { reopening.current = false; setReopeningId(null) }
   }
+  const collections = useTaskCollections(tasks, now, id => switchTo(id), task => {
+    const schedule = taskSchedule(task, now, scheduleBlocks, completedFreeTimeSessions)
+    return schedule ? scheduleDisplay(schedule, now) : '待安排'
+  }, task => {
+    const schedule = taskSchedule(task, now, scheduleBlocks, completedFreeTimeSessions)
+    return schedule ? `${schedule.date}T${schedule.start}` : task.startAt ?? '9999'
+  })
+  const entries = taskEntries([...groups.available, ...groups.later], tasks)
+  const availableIds = new Set(groups.available.map(task => task.id))
+  const availableEntries = entries.filter(entry => entry.kind === 'task' ? availableIds.has(entry.id) : entry.visible.some(task => availableIds.has(task.id)))
+  const laterEntries = entries.filter(entry => !availableEntries.includes(entry))
+  const renderEntry = (entry: TaskEntry, recommended = false) => entry.kind === 'task' ? renderTask(entry.task, recommended) : <button key={entry.id} type="button" className="wb-task wb-glass wb-task-collection" data-task-id={entry.visible[0].id} data-task-collection={entry.id} data-focus-origin={entry.id} disabled={busy || transitioning} onClick={event => collections.open(entry, event.currentTarget)}>
+    <MeasuredGlassSurface radius={appearance.radius} material={appearance} />
+    <span className="wb-task-body"><span className="wb-task-top"><strong><CollectionIcon />{entry.name}</strong><Icon name="arrow" className="wb-task-arrow" /></span>
+      <span className="wb-task-detail"><span>{collectionProgress(entry)}</span></span>
+      <span className="wb-task-meta"><span className="wb-meta-value"><Icon name="calendar" /><span>{entry.due ? `截止 ${deadlineLabel(entry.visible[0], now)}` : '未设 DDL'}</span></span><span className="wb-meta-value"><Icon name="hourglass" /><span>{collectionRemaining(entry)}</span></span></span>
+    </span>
+  </button>
   const renderTask = (task: Task, recommended = false) => { const schedule = taskSchedule(task, now, scheduleBlocks, completedFreeTimeSessions); return <button key={task.id} className="wb-task wb-glass" data-task-id={task.id} data-recommended={recommended} onClick={() => switchTo(task.id)} disabled={busy || transitioning}>
     <MeasuredGlassSurface radius={appearance.radius} material={appearance} />
     <span className="wb-task-body">
-      <span className="wb-task-top"><strong>{task.title}</strong>{recommended ? <span className="wb-recommendation" role="img" aria-label="析熙推荐 · 本地建议" title="析熙推荐 · 本地建议"><Icon name="xixi" /></span> : <Icon name="arrow" className="wb-task-arrow" />}</span>
-      <span className="wb-task-detail"><span>{schedule ? (scheduleStatusLabel(schedule, now) ?? task.notes ?? (recommended ? recommendationReason(task, now) : '从这一项开始')) : (task.notes || (recommended ? recommendationReason(task, now) : '从这一项开始'))}</span></span>
+      <span className="wb-task-top"><strong>{task.title}</strong>{recommended ? <span className="wb-recommendation" role="img" aria-label={scheduleExplanations?.[task.id]?.length ? "析熙说明" : "当前事项"} title={scheduleExplanations?.[task.id]?.length ? "析熙说明" : "当前事项"}><Icon name="xixi" /></span> : <Icon name="arrow" className="wb-task-arrow" />}</span>
+      <span className="wb-task-detail"><span>{scheduleExplanations?.[task.id]?.[0] || (schedule ? scheduleStatusLabel(schedule, now) : undefined) || task.notes || recommendationReason(task, now)}</span></span>
       {appearance.metadata && <span className="wb-task-meta">
         <span className="wb-meta-value" title={`课程或分类：${taskArea(task)}`}><Icon name="book" /><span>{taskArea(task)}</span></span>
         <span className="wb-meta-value" title={schedule ? '日历安排' : task.startAt && agendaDate(task.startAt) ? '安排日期' : '截止时间'}><Icon name="calendar" /><span>{schedule ? scheduleDisplay(schedule, now) : task.startAt && agendaDate(task.startAt) ? `${shortTimestamp(task.startAt, now)}安排` : task.due ? `${deadlineLabel(task, now)}截止` : '待安排'}</span></span>
@@ -359,24 +392,29 @@ function WorkbenchContent({ active, data, now, onCapture, onNotice, appearance, 
         <div className="wb-overview-layout">
         <Glass appearance={appearance} className="wb-briefing-panel"><div className="wb-briefing-content">
           {(preview || (!workspaceLoading && !workspaceError)) && <XixiBriefing embedded tasks={tasks} briefing={briefing} appearance={appearance} preview={preview} disabled={busy || transitioning} focusMin={timer.durations.focusMin} restMin={timer.durations.restMin} onSelect={switchTo} onCapture={onCapture} />}
-          <UpcomingDeadlines embedded ref={deadlineHeading} revealTaskId={deadlineReturnId ?? undefined} appearance={appearance} tasks={tasks} now={now} disabled={busy || transitioning} loading={!preview && workspaceLoading} error={preview ? '' : workspaceError} highlighted={false} onSelect={id => switchTo(id)} onRetry={retryWorkspace} focusMin={timer.durations.focusMin} getSpentMs={timer.getSpentMs} scheduledMinutes={scheduledMinutes} />
+          <UpcomingDeadlines embedded ref={deadlineHeading} revealTaskId={deadlineReturnId ?? undefined} appearance={appearance} tasks={tasks} now={now} disabled={busy || transitioning} loading={!preview && workspaceLoading} error={preview ? '' : workspaceError} highlighted={false} scheduleExplanations={scheduleExplanations} onSelect={id => {
+            const group = taskEntries(tasks).find(entry => entry.kind === 'collection' && entry.tasks.some(task => task.id === id))
+            if (group?.kind === 'collection' && document.activeElement instanceof HTMLElement) collections.open(group, document.activeElement)
+            else switchTo(id)
+          }} onRetry={retryWorkspace} focusMin={timer.durations.focusMin} getSpentMs={timer.getSpentMs} scheduledMinutes={scheduledMinutes} />
         </div></Glass>
         <div className="wb-task-sections">
         {!preview && workspaceLoading ? <p role="status" className="wb-empty">正在读取事项与日历安排</p> : !preview && workspaceError ? <div className="wb-empty" role="alert"><p>{workspaceError}</p><button className="wb-action" onClick={retryWorkspace}>重新读取</button></div> : <>
-          <section className="wb-available" aria-labelledby="wb-available-heading"><header className="wb-section-heading"><h3 id="wb-available-heading">现在可以开始 <span>{groups.available.length}</span></h3></header>
-          <div className="wb-task-grid">{groups.available.map((task, index) => renderTask(task, index === 0))}</div>
-          {groups.available.length === 0 && <Glass appearance={appearance} className="wb-empty"><p>{groups.later.length ? '当前没有临近的安排，事项保留在稍后安排中' : '暂时没有待做的事项'}</p><button className="wb-action" onClick={onCapture}>交给析熙</button></Glass>}
+          <section className="wb-available" aria-labelledby="wb-available-heading"><header className="wb-section-heading"><h3 id="wb-available-heading">现在可以开始 <span>{availableEntries.length}</span></h3><button type="button" className="wb-inline-button" disabled={busy || transitioning || !tasks.length} onClick={event => collections.edit(event.currentTarget)}>归类事项</button></header>
+          <div className="wb-task-grid">{availableEntries.map((entry, index) => renderEntry(entry, index === 0))}</div>
+          {availableEntries.length === 0 && <Glass appearance={appearance} className="wb-empty"><p>{groups.later.length ? '当前没有临近的安排，事项保留在稍后安排中' : '暂时没有待做的事项'}</p><button className="wb-action" onClick={onCapture}>交给析熙</button></Glass>}
           {groups.available.length > 0 && <p className="wb-rule-note">已排事项提前 20 分钟出现，原安排结束后仍可继续</p>}
           </section>
-          <section className="wb-later" aria-labelledby="wb-later-heading"><header className="wb-section-heading"><h3 id="wb-later-heading">稍后安排 <span>{groups.later.length}</span></h3><span>临近安排时进入上方</span></header><div className="wb-task-grid">{groups.later.map(task => renderTask(task))}</div>{groups.later.length === 0 && <p className="wb-section-empty">后面的时间，暂时留白</p>}</section>
+          <section className="wb-later" aria-labelledby="wb-later-heading"><header className="wb-section-heading"><h3 id="wb-later-heading">稍后安排 <span>{laterEntries.length}</span></h3><span>临近安排时进入上方</span></header><div className="wb-task-grid">{laterEntries.map(entry => renderEntry(entry))}</div>{laterEntries.length === 0 && <p className="wb-section-empty">后面的时间，暂时留白</p>}</section>
           {appearance.completed && <CompletedTasks tasks={groups.completed} now={now} disabled={busy || transitioning} recentCompletion={recentCompletion} reopeningId={reopeningId} getSpentMs={timer.getSpentMs} onReopen={task => void reopen(task)} />}
         </>}
         </div></div>
+        {collections.notice}
         {error && <p className="wb-error" role="alert">{error}</p>}
         <p className="wb-bottom-note">一次只专注一件事 <span>·</span> 默认 {timer.durations.focusMin} 分钟专注 / {timer.durations.restMin} 分钟休息 <button className="wb-inline-button" aria-expanded={timingOpen} onClick={() => setTimingOpen(value => !value)}>调整时长</button></p>
         <DurationControls timer={timer} open={timingOpen} />
       </div> : selected && session && !selectedMissingSession ? <div className="wb-focus wb-enter" key={selectedId}>
-        <div className="wb-focus-layout">
+        <FocusPages page={focusPage} onPage={setFocusPage}>
           <Glass appearance={appearance} className="wb-focus-main">
             <div className="wb-focus-modes" data-mode={handoffRequest ? 'handoff' : 'focus'}>
             <div className="wb-focus-view" data-view="focus" inert={Boolean(handoffRequest)} aria-hidden={Boolean(handoffRequest)}>
@@ -419,11 +457,12 @@ function WorkbenchContent({ active, data, now, onCapture, onNotice, appearance, 
             <TaskSteps key={selected.id} task={selected} disabled={busy || transitioning || !active} onRequestSteps={askForSteps} />
           </Glass>
           <XixiContext key={selected.id} task={selected} now={now} active={active && !transitioning} preview={preview} appearance={appearance} chat={chat} onSettings={onSettings} assistance={assistance?.taskId === selected.id ? assistance : null} />
-        </div>
+        </FocusPages>
       </div> : <div className="wb-empty wb-enter"><h2 ref={heading} tabIndex={-1}>{selectedMissingSession ? '这次余时安排已变更，请重新选择' : '这项任务已不在待办中'}</h2><button className="wb-action" onClick={() => switchTo(null)}>返回选择</button></div>}
       </div>
       {preview && <p className="wb-preview-footnote">示例数据仅用于体验界面，不会写入你的事项</p>}
     </div>
+    {collections.dialog}
   </div>
 }
 
@@ -442,9 +481,12 @@ function XixiContext({ task, now, active, preview, appearance, chat, onSettings,
   const [draft, setDraft] = useState(() => { try { return sessionStorage.getItem(`astaria-xixi-${key}`) ?? '' } catch { return '' } })
   const [warning, setWarning] = useState('')
   const image = useChatAttachment(preview || chat.busy || chat.loading)
-  const { attachment, setAttachment } = image
-  useChatImageDropTarget(active && !preview, files => { void image.selectFiles(files) })
+  const { attachments, setAttachments, removeAttachment, cancelReading } = image
+  useChatImageDropTarget(active && !preview, files => { draftRevision.current += 1; void image.selectFiles(files) })
   const draftRevision = useRef(0)
+  const captureDraftCompletion = useChatDraftCompletion(`astaria-xixi-${key}`, draft, attachments, draftRevision, () => {
+    setDraft(''); setAttachments([])
+  })
   const composeForm = useRef<HTMLFormElement>(null)
   useEffect(() => {
     if (!assistance || preview) return
@@ -452,7 +494,7 @@ function XixiContext({ task, now, active, preview, appearance, chat, onSettings,
     draftRevision.current += 1
     const frame = requestAnimationFrame(() => {
       const input = composeForm.current?.querySelector('textarea')
-      input?.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' })
+      if (!document.documentElement.dataset.mobile) input?.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' })
       input?.focus({ preventScroll: true })
       input?.setSelectionRange(input.value.length, input.value.length)
     })
@@ -463,27 +505,14 @@ function XixiContext({ task, now, active, preview, appearance, chat, onSettings,
     catch { setWarning('草稿暂未保存，离开前请复制') }
   }, [key, draft])
   const send = async () => {
-    if (preview || chat.busy || chat.loading || image.isReading() || (!draft.trim() && !attachment)) return
+    if (preview || chat.busy || chat.loading || image.isReading() || (!draft.trim() && !attachments.length)) return
     const sent = draft
-    const revision = draftRevision.current
-    if (await chat.send(sent, { page: 'workbench', taskId: task.id, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone }, attachment ? [attachment] : undefined)) {
-      if (revision !== draftRevision.current) return
-      // The focus panel may have closed while the reply was arriving.
-      // Clear the persisted draft even when that component is now unmounted.
-      try { if (sessionStorage.getItem(`astaria-xixi-${key}`) === sent) sessionStorage.removeItem(`astaria-xixi-${key}`) } catch { /* The current draft remains available in memory. */ }
-      setDraft(value => value === sent ? '' : value)
-      setAttachment(null)
-    }
+    await chat.send(sent, { page: 'workbench', taskId: task.id, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone }, attachments.length ? attachments : undefined, undefined, captureDraftCompletion())
   }
-  const clearSentDraft = (sent: string) => {
-    try { if (sessionStorage.getItem(`astaria-xixi-${key}`)?.trim() === sent) sessionStorage.removeItem(`astaria-xixi-${key}`) } catch { /* Keep the current draft in memory if session storage is unavailable. */ }
-    setDraft(value => value.trim() === sent ? '' : value)
-    setAttachment(null)
-  }
-  const restoreDraft = (text: string, attachments?: ChatAttachment[]) => {
+  const restoreDraft = (text: string, restored?: ChatAttachment[]) => {
     draftRevision.current += 1
     setDraft(value => restoreWithdrawnDraft(value, text))
-    setAttachment(attachments?.[0] ?? null)
+    setAttachments(restored ?? [])
     requestAnimationFrame(() => {
       const input = composeForm.current?.querySelector('textarea')
       input?.focus({ preventScroll: true })
@@ -494,16 +523,17 @@ function XixiContext({ task, now, active, preview, appearance, chat, onSettings,
     <header><strong>析熙</strong><ConversationMenu chat={chat} disabled={preview} /></header>
     <div className="wb-xixi-context"><span>正在一起看</span><p>{task.title}</p>{task.due && <small>{deadlineLabel(task, now)}截止</small>}</div>
     {preview ? <p className="xixi-preview-message">这里是示例事项，退出示例后就可以和我聊真实安排</p>
-      : <ConversationLog chat={chat} active={active} onSettings={onSettings} context={{ page: 'workbench', taskId: task.id, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone }} onSent={clearSentDraft} onRetracted={restoreDraft} />}
+      : <ConversationLog chat={chat} active={active} onSettings={onSettings} context={{ page: 'workbench', taskId: task.id, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone }} onSent={() => {}} onRetracted={restoreDraft} />}
     <form ref={composeForm} className="xixi-compose" onSubmit={event => { event.preventDefault(); void send() }}>
       <label className="p0-sr-only" htmlFor="wb-xixi-input">结合当前事项和析熙对话</label>
-      <XixiInput value={draft} onChange={setDraft} disabled={preview || chat.busy} onSubmit={() => void send()} />
-      <ChatAttachmentPreview attachment={attachment} error={image.error} reading={image.reading} onRemove={() => setAttachment(null)} disabled={preview || chat.busy} />
-      <footer><small>{warning || (preview ? '示例草稿不会发送' : 'Enter 发送 · Shift + Enter 换行')}</small><div className="xixi-send-actions">
-        <ChatAttachmentPicker id="wb-image-upload" onFiles={files => { void image.selectFiles(files) }} disabled={preview || chat.busy || chat.loading} />
-        <button type="submit" className="wb-action xixi-send" disabled={preview || image.reading || chat.busy || chat.loading || (!draft.trim() && !attachment)}>{chat.sending ? '正在想' : '发给析熙'}</button>
+      <XixiInput value={draft} onChange={value => { draftRevision.current += 1; setDraft(value) }} disabled={preview || chat.busy} onSubmit={() => void send()} />
+      <ChatAttachmentPreview attachments={attachments} error={image.error} reading={image.reading} readingLabel={image.readingLabel} onRemove={index => { draftRevision.current += 1; removeAttachment(index) }} onCancelReading={() => { draftRevision.current += 1; cancelReading() }} disabled={preview || chat.busy} />
+      <footer><div className="xixi-compose-tools"><ContextMeter key={chat.conversation?.conversationId} chat={chat} />{warning && <small>{warning}</small>}{preview && <small>示例草稿不会发送</small>}</div><div className="xixi-send-actions">
+        <ChatAttachmentPicker id="wb-image-upload" onFiles={files => { draftRevision.current += 1; void image.selectFiles(files) }} disabled={preview || chat.busy || chat.loading} />
+        <button type="submit" className="wb-action xixi-send" disabled={preview || image.reading || chat.busy || chat.loading || (!draft.trim() && !attachments.length)}>{chat.sending ? '正在想' : '发给析熙'}</button>
       </div></footer>
       {!preview && chat.error && <p className="xixi-send-error" role="alert">{chat.error}{!chat.status?.configured && <button type="button" className="xixi-text-button" onClick={onSettings}>打开设置</button>}</p>}
+      {!preview && chat.waitingNotice && <p className="xixi-delivery" role="status">{chat.waitingNotice}</p>}
     </form>
   </Glass>
 }

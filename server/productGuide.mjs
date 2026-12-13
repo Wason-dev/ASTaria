@@ -9,7 +9,7 @@ export const ASTARIA_PRODUCT_GUIDE = {
   pages: {
     home: {
       name: '首页', purpose: '和析熙交流、收下新事项、查看当天安排',
-      userControls: '聊天附件支持单个10MiB以内的PNG/JPEG/WebP、PDF、Word(.docx)、Excel(.xlsx/.xls)、CSV/TSV；原文件保留在本机对话，长文档按页/段读取，PDF图像页交给视觉模型，旧.doc需另存为.docx或PDF。查看和复制回复/思考、重试未完成回复；回执查看真实变更及可用的撤销；创建事项后快捷改DDL和预估时长，具体选项见uiCapabilities.taskCreationReceipt',
+      userControls: '聊天附件支持单个10MiB以内的PNG/JPEG/WebP、PDF、Word(.docx)、Excel(.xlsx/.xls)、CSV/TSV；原文件保留在本机对话，长文档按页/段读取，PDF图像页交给视觉模型，旧.doc需另存为.docx或PDF。查看和复制回复/思考、重试未完成回复；回执查看真实变更及可用的撤销；新建作业会按可见工作量估时并把明确要求拆成步骤，回执可快捷改DDL和预估时长，具体选项见uiCapabilities.taskCreationReceipt',
       tools: ['read_tasks', 'create_tasks', 'update_task', 'set_task_collection'], optionalTools: ['read_attachment（当前对话有可见文档时提供）'],
     },
     workbench: {
@@ -20,8 +20,9 @@ export const ASTARIA_PRODUCT_GUIDE = {
     },
     schedule: {
       name: '日程', purpose: '现在到接下来要做什么：课程、活动、任务时段与截止',
+      taskPlacement: '普通事项优先利用更早的合法空档分段完成，每段至少15分钟、总时长不变；例如60分钟可分到两节40分钟空课，不必等晚间整段。指定某天做可在当天分段，仍放不下则报告未排且不跨日；明确连续要求、重复事项及余时单次安排保留整段。已有事项可用plan_tasks按同一taskId保存多段，沿用需移动的原计划ID。',
       userControls: '月/周/日视图、选日期、记录事项、每周安排；查看与编辑具体安排、锁定计划、携带物品及提交状态',
-      tools: ['read_planner', 'plan_tasks', 'remove_plan', 'save_day_events', 'remove_day_event', 'read_weekly_timetable', 'edit_weekly_timetable', 'set_day_timetable', 'restore_day_timetable', 'save_task_preparation'],
+      tools: ['read_planner', 'plan_tasks', 'remove_plan', 'save_day_events', 'save_day_excursion', 'remove_day_event', 'read_weekly_timetable', 'edit_weekly_timetable', 'set_day_timetable', 'restore_day_timetable', 'save_task_preparation'],
     },
     'free-time': {
       name: '余时', purpose: '未来想做什么：长期学习、复习、兴趣与愿望',
@@ -43,10 +44,10 @@ export const ASTARIA_PRODUCT_GUIDE = {
     },
   },
   records: {
-    task: '事项保存标题、DDL/提醒日期、估时、状态与步骤，不必有日历时段。作业/复习自动排期；考试、生日、截止等日期提醒或不要占时间用record-only，不预留30分钟；已知考试钟点用单日活动',
+    task: '事项保存标题、DDL/提醒日期、估时、状态与步骤，不必有日历时段。新建作业时按题目、步骤、材料与交付物估时，并在同一create_tasks操作保存明确要求的步骤；只有无法判断工作量时才由自动排程临时预留30分钟，既不写入estimateMin也不表示用户确认。作业/复习自动排期；考试、生日、截止等日期提醒或不要占时间用record-only，不预留时间；已知考试钟点用单日活动',
     plan: '日历时段通过taskId关联事项，含日期和起止时刻；同一事项可以分段。remove_plan仅移除时段，不删除事项或DDL',
     deadline: 'DDL是最晚完成/交付时间，预估时间是所需分钟数，startAt是最早计划日期意向，具体何时做由日历时段决定；创建时scheduleDate表示用户要求必须在哪一天做，放不下会留待取舍，不自动跨天，也不凭此捏造DDL',
-    timetable: '周模板是每周重复的课程/空课/休息；单日调课是某一天的副本；单日固定活动是独立占用。以读取到的enabled且kind=available窗口为准，例如已配置的空课、晚自习、宿舍，扣除窗口里已有占用；不能只按名称判断可用',
+    timetable: '周模板是每周重复的课程/空课/休息；单日调课是某一天的副本；日期例外的holiday和free-day采用相同休息日可安排窗口，标签分别为假期和空闲；单日固定活动是独立占用。以读取到的enabled且kind=available窗口为准，例如已配置的空课、晚自习、宿舍，扣除窗口里已有占用；不能只按名称判断可用',
     wish: '还在考虑的愿望独立于作业；交给余时后才成为可自动排程的长期目标',
     sharedState: '首页、工作台、日程、余时读取同一本机数据库。回执是操作记录，用户可随后快捷修改或撤销；当前数据库与版本是现状，旧聊天不是现状',
   },

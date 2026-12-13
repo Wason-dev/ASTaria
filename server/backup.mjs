@@ -231,7 +231,7 @@ function validateDocument(table, document) {
     if (document.removedAssignments !== undefined) array(document.removedAssignments, 10000)
     if (document.requestedActions !== undefined) for (const action of array(document.requestedActions, 128)) {
       choice(action.type, ['save-block', 'delete-block', 'save-details', 'set-day-template', 'remove-day-template', 'set-day-exception', 'clear-day-exception', 'edit-weekday', 'save-day-event', 'delete-day-event'], '操作类型')
-      if (action.type === 'set-day-exception') { knownKeys(action, ['type', 'date', 'endDate', 'kind', 'sourceWeekday']); day(action.date); if (action.endDate !== undefined) day(action.endDate); choice(action.kind, ['holiday', 'cancelled', 'rescheduled', 'restored']); if (action.kind === 'rescheduled') integer(action.sourceWeekday, 0, 6) }
+      if (action.type === 'set-day-exception') { knownKeys(action, ['type', 'date', 'endDate', 'kind', 'sourceWeekday']); day(action.date); if (action.endDate !== undefined) day(action.endDate); choice(action.kind, ['holiday', 'free-day', 'cancelled', 'off-campus', 'rescheduled', 'restored']); if (action.kind === 'rescheduled') integer(action.sourceWeekday, 0, 6) }
       if (action.type === 'clear-day-exception') { knownKeys(action, ['type', 'date']); day(action.date) }
       if (action.type === 'save-day-event') { knownKeys(action, ['type', 'event']); dayEventValue(action.event) }
       if (action.type === 'delete-day-event') { knownKeys(action, ['type', 'id']); identifier(action.id) }

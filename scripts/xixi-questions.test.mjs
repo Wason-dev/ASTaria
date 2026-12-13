@@ -277,7 +277,7 @@ test('a requested night with only 25 fragmented dorm minutes neither splits the 
     [{ date: CONFLICT_DATE, totalMin: 30, scheduledMin: 0, estimated: true }])
   assert.equal(receipt.scheduling.unscheduled[0].date, CONFLICT_DATE)
   assert.equal(receipt.scheduling.unscheduled[0].remainingMin, 30)
-  assert.match(receipt.scheduling.unscheduled[0].reason, /宿舍.*完整 30 分钟/u)
+  assert.match(receipt.scheduling.unscheduled[0].reason, /宿舍.*可用空档.*30 分钟/u)
   const homework = db.listTasks().filter(task => task.title === '数学作业')
   assert.equal(homework.length, 1)
   assert.equal(homework[0].notes, notes)

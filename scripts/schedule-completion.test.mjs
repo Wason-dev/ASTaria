@@ -170,7 +170,7 @@ for (const failure of ['conflict', 'stale-revision']) test(`explicit schedule cr
     return tools(call('create_tasks', { expectedRevision: revision, tasks: [{ title: ACTIVITY, schedule: SLOT }] }))
   }, payload => {
     assert.equal(receipt(payload).ok, false)
-    assert.match(receipt(payload).error, failure === 'conflict' ? /已有其他/u : /其他窗口/u)
+    assert.match(receipt(payload).error, failure === 'conflict' ? /已有其他/u : /日程快照已失效/u)
     assert.deepEqual(f.db.listTasks(), originalTasks)
     assert.deepEqual(f.db.getPlanner(), expectedPlanner)
     return reply('这次安排还没有保存。')

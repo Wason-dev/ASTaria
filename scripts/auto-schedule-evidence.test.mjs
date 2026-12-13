@@ -21,6 +21,35 @@ const schedule = (minutes, ranges, patch = {}, options = {}) => {
 }
 const evidenceFor = (result, taskId) => result.evidence.find(item => item.taskId === taskId)
 const times = result => result.plans.map(({ date, start, end }) => ({ date, start, end }))
+
+test('earlier free periods beat an evening whole slot, including a requested date', () => {
+  const now = new Date(`${DATE}T13:00:00+08:00`)
+  for (const specifiedDay of [false, true]) {
+    const result = schedule(60, [['14:15', '14:55'], ['15:00', '15:40'], ['15:45', '16:25'], ['19:00', '21:00']], {},
+      { now, ...(specifiedDay ? { dateByTask: new Map([['work', DATE]]) } : {}) })
+    assert.deepEqual(times(result), [{ date: DATE, start: '14:15', end: '14:55' }, { date: DATE, start: '15:00', end: '15:20' }])
+    assert.equal(result.allocations[0].scheduledMin, 60)
+    assert.equal(result.evidence[0].selectionPolicy, 'earliest_completion')
+    assert.deepEqual(result.unscheduled, [])
+  }
+})
+
+test('segments rebalance to the minimum duration, rather than discarding usable periods', () => {
+  const result = schedule(45, [['18:00', '18:20'], ['18:25', '18:45'], ['18:50', '19:10'], ['20:00', '21:00']])
+  assert.deepEqual(times(result), [
+    { date: DATE, start: '18:00', end: '18:15' }, { date: DATE, start: '18:25', end: '18:40' }, { date: DATE, start: '18:50', end: '19:05' },
+  ])
+  assert.deepEqual(result.unscheduled, [])
+})
+
+test('an explicit uninterrupted requirement uses the whole slot and short work stays whole', () => {
+  const ranges = [['18:00', '18:40'], ['18:45', '19:25'], ['20:00', '21:00']]
+  const result = schedule(60, ranges, {}, { contiguousByTask: new Map([['work', true]]) })
+  assert.deepEqual(times(result), [{ date: DATE, start: '20:00', end: '21:00' }])
+  assert.equal(result.evidence[0].constraints.contiguous, true)
+  assert.deepEqual(times(schedule(25, [['18:00', '18:20'], ['18:25', '18:45'], ['20:00', '21:00']])),
+    [{ date: DATE, start: '20:00', end: '20:25' }])
+})
 const EVIDENCE_KEYS = ['taskId', 'title', 'due', 'totalMin', 'scheduledMin', 'remainingMin', 'constraints',
   'selectionPolicy', 'chosen', 'evaluatedDays', 'truncated', 'relations']
 const CONSTRAINT_KEYS = ['date', 'preferredWindow', 'contiguous', 'minSegmentMin', 'bufferMin']
@@ -35,7 +64,7 @@ const assertShape = result => {
     assert.deepEqual(Object.keys(item).sort(), [...EVIDENCE_KEYS].sort())
     assert.ok(!Object.hasOwn(item, 'reason'), 'evidence must not generate a user-facing reason sentence')
     assert.deepEqual(Object.keys(item.constraints).sort(), [...CONSTRAINT_KEYS].sort())
-    assert.ok(['first_complete_then_split', 'same_day_contiguous'].includes(item.selectionPolicy))
+    assert.ok(['earliest_completion', 'first_contiguous', 'same_day_contiguous'].includes(item.selectionPolicy))
     for (const chosen of item.chosen) {
       assert.deepEqual(Object.keys(chosen).sort(), [...CHOSEN_KEYS].sort())
       assert.ok(chosen.windowTitles.every(title => typeof title === 'string'))
@@ -62,7 +91,7 @@ const assertShape = result => {
   }
 }
 
-test('evidence is additive: legacy plans, allocations and unscheduled reasons stay identical', () => {
+test('evidence describes the real segments, estimates and constraints', () => {
   const split = schedule(30, [['18:00', '18:25'], ['19:00', '19:20']])
   assert.deepEqual(times(split), [{ date: DATE, start: '18:00', end: '18:15' }, { date: DATE, start: '19:00', end: '19:15' }])
   assert.deepEqual(split.allocations, [{ taskId: 'work', title: '报告', totalMin: 30, scheduledMin: 30, estimated: false }])
@@ -78,14 +107,14 @@ test('evidence is additive: legacy plans, allocations and unscheduled reasons st
   assertShape(short)
 
   const complete = schedule(30, [['18:00', '18:25'], ['19:00', '19:30']])
-  assert.deepEqual(times(complete), [{ date: DATE, start: '19:00', end: '19:30' }])
+  assert.deepEqual(times(complete), [{ date: DATE, start: '18:00', end: '18:15' }, { date: DATE, start: '19:00', end: '19:15' }])
   assert.equal(complete.evidence[0].evaluatedDays[0].candidateCount, 2)
 
   const shortfall = schedule(30, [['18:00', '18:25'], ['19:00', '19:05']])
   assert.deepEqual(times(shortfall), [{ date: DATE, start: '18:00', end: '18:15' }])
   assert.equal(shortfall.allocations[0].scheduledMin, 15)
   assert.equal(shortfall.unscheduled[0].remainingMin, 15)
-  assert.equal(shortfall.unscheduled[0].reason, '截止前没有足够的可用连续空档（拆分时每段至少 15 分钟），现有安排保持不变；还剩 15 分钟未安排')
+  assert.equal(shortfall.unscheduled[0].reason, '截止前没有足够的可用空档（拆分时每段至少 15 分钟），现有安排保持不变；还剩 15 分钟未安排')
   assert.equal(shortfall.unscheduled[0].cause, 'segment_limit')
   assertShape(shortfall)
 
@@ -112,8 +141,8 @@ test('evidence is additive: legacy plans, allocations and unscheduled reasons st
   assert.deepEqual(exact.plans, [{ id: 'proposed-math', taskId: 'math', date: target, start: '21:10', end: '21:40', locked: false }])
   assert.deepEqual(exact.unscheduled, [])
   assert.equal(exact.evidence[0].constraints.date, target)
-  assert.equal(exact.evidence[0].constraints.contiguous, true)
-  assert.equal(exact.evidence[0].selectionPolicy, 'same_day_contiguous')
+  assert.equal(exact.evidence[0].constraints.contiguous, false)
+  assert.equal(exact.evidence[0].selectionPolicy, 'earliest_completion')
   assertShape(exact)
 })
 
@@ -158,28 +187,14 @@ test('buffer and deadline change the reported effective window exactly like sele
   assertShape(unbuffered)
 })
 
-test('fragmented time reports segment_limit with real gaps and only real leftover candidates', () => {
+test('three fragments report their real saved times rather than a false segment shortfall', () => {
   const result = schedule(45, [['18:00', '18:20'], ['19:00', '19:20'], ['20:00', '20:20']])
-  assert.deepEqual(times(result), [{ date: DATE, start: '18:00', end: '18:20' }])
-  const unscheduled = result.unscheduled[0]
-  assert.equal(unscheduled.cause, 'segment_limit')
-  assert.equal(unscheduled.maxFreeMin, 20)
-  assert.equal(unscheduled.availableMin, 60)
-  assert.deepEqual(unscheduled.alternatives, [
-    { date: DATE, start: '19:00', end: '19:20', minutes: 20 },
-    { date: DATE, start: '20:00', end: '20:20', minutes: 20 },
-  ])
-  assert.deepEqual(result.evidence[0].evaluatedDays, [{ date: DATE, classCount: 0, occupiedCount: 0, maxFreeMin: 20, totalFreeMin: 60, candidateCount: 3 }])
+  assert.deepEqual(times(result), [{ date: DATE, start: '18:00', end: '18:15' },
+    { date: DATE, start: '19:00', end: '19:15' }, { date: DATE, start: '20:00', end: '20:15' }])
+  assert.deepEqual(result.unscheduled, [])
+  assert.equal(result.evidence[0].scheduledMin, 45)
+  assert.equal(result.evidence[0].remainingMin, 0)
   assertShape(result)
-
-  const tiny = schedule(30, [['18:00', '18:10'], ['19:00', '19:10'], ['20:00', '20:10']])
-  assert.deepEqual(tiny.plans, [])
-  assert.equal(tiny.unscheduled[0].cause, 'segment_limit')
-  assert.equal(tiny.unscheduled[0].maxFreeMin, 10)
-  assert.equal(tiny.unscheduled[0].availableMin, 30)
-  assert.deepEqual(tiny.unscheduled[0].alternatives, [], 'no short filler is ever offered as an alternative')
-  assert.deepEqual(tiny.evidence[0].evaluatedDays[0], { date: DATE, classCount: 0, occupiedCount: 0, maxFreeMin: 10, totalFreeMin: 30, candidateCount: 0 })
-  assertShape(tiny)
 })
 
 test('deadline passed is a factual cause and never invents free capacity', () => {
@@ -205,7 +220,7 @@ test('deadline passed is a factual cause and never invents free capacity', () =>
   assertShape(passedToday)
 })
 
-test('an explicit requested date never splits and reports contiguous evidence', () => {
+test('an explicit date allows meaningful segments without moving work to another day', () => {
   const target = '2026-09-21'
   const fixed = task({ id: 'fixed-task', title: '原安排', estimateMin: 30 })
   const base = due => ({
@@ -225,13 +240,13 @@ test('an explicit requested date never splits and reports contiguous evidence', 
   assert.equal(short.unscheduled[0].maxFreeMin, 25)
   assert.equal(short.unscheduled[0].availableMin, 25)
   assert.deepEqual(short.unscheduled[0].alternatives, [])
-  assert.equal(short.evidence[0].constraints.contiguous, true)
-  assert.equal(short.evidence[0].evaluatedDays[0].candidateCount, 0)
+  assert.equal(short.evidence[0].constraints.contiguous, false)
+  assert.equal(short.evidence[0].evaluatedDays[0].candidateCount, 1)
 
   const fits = run(`${target}T21:40:00+08:00`)
   assert.deepEqual(times(fits), [{ date: target, start: '21:10', end: '21:40' }])
   const fitsEvidence = fits.evidence[0]
-  assert.equal(fitsEvidence.selectionPolicy, 'same_day_contiguous')
+  assert.equal(fitsEvidence.selectionPolicy, 'earliest_completion')
   assert.deepEqual(fitsEvidence.chosen, [{ date: target, start: '21:10', end: '21:40', windowTitles: ['宿舍'] }])
   assert.deepEqual(fitsEvidence.evaluatedDays, [{ date: target, classCount: 0, occupiedCount: 1, maxFreeMin: 30, totalFreeMin: 30, candidateCount: 1 }])
 
@@ -242,13 +257,10 @@ test('an explicit requested date never splits and reports contiguous evidence', 
     tasks: [task({ id: 'math', title: '数学作业', estimateMin: 30 })], now: NOW, idForBlock: () => 'p', bufferMin: 0,
     windowByTask: new Map([['math', '宿舍']]), dateByTask: new Map([['math', target]]),
   })
-  assert.deepEqual(fragmented.plans, [], 'a requested day waits for one complete slot instead of splitting')
-  assert.equal(fragmented.unscheduled[0].cause, 'no_contiguous_slot')
-  assert.equal(fragmented.unscheduled[0].maxFreeMin, 20)
-  assert.equal(fragmented.unscheduled[0].availableMin, 60)
-  assert.deepEqual(fragmented.unscheduled[0].alternatives, [])
+  assert.deepEqual(times(fragmented), [{ date: target, start: '20:30', end: '20:45' }, { date: target, start: '21:00', end: '21:15' }])
+  assert.deepEqual(fragmented.unscheduled, [])
   assert.deepEqual(fragmented.evidence[0].evaluatedDays[0],
-    { date: target, classCount: 2, occupiedCount: 0, maxFreeMin: 20, totalFreeMin: 60, candidateCount: 0 })
+    { date: target, classCount: 2, occupiedCount: 0, maxFreeMin: 20, totalFreeMin: 60, candidateCount: 3 })
   assertShape(fits)
   assertShape(fragmented)
 })

@@ -121,9 +121,9 @@ test('adjacent same-name preferred windows combine before checking occurrence du
   assert.equal(separated.plans.length, 0, 'a real gap is never merged')
 })
 
-test('ordinary work prefers a later full slot over filling an early short gap', () => {
+test('ordinary work splits 30 minutes into 15-minute segments across earlier legal gaps', () => {
   assert.deepEqual(times(schedule(30, [['18:00', '18:25'], ['19:00', '19:30']])), [
-    { date: DATE, start: '19:00', end: '19:30' },
+    { date: DATE, start: '18:00', end: '18:15' }, { date: DATE, start: '19:00', end: '19:15' },
   ])
 })
 
@@ -140,10 +140,12 @@ test('split work reserves meaningful tails instead of 25 + 5 minute fragments', 
   assert.match(shortfall.unscheduled[0].reason, /每段至少 15 分钟/u)
 })
 
-test('explicit short tasks remain whole and requested days never silently split', () => {
+test('explicit short tasks remain whole while a requested day can hold same-day segments', () => {
   assert.deepEqual(times(schedule(5, [['18:00', '18:05']])), [{ date: DATE, start: '18:00', end: '18:05' }])
   assert.deepEqual(times(schedule(10, [['18:00', '18:05'], ['19:00', '19:05']])), [])
-  assert.equal(schedule(30, [['18:00', '18:25'], ['19:00', '19:20']], {}, { dateByTask: new Map([['work', DATE]]) }).plans.length, 0)
+  assert.deepEqual(times(schedule(30, [['18:00', '18:25'], ['19:00', '19:20']], {}, { dateByTask: new Map([['work', DATE]]) })), [
+    { date: DATE, start: '18:00', end: '18:15' }, { date: DATE, start: '19:00', end: '19:15' },
+  ])
 })
 
 test('complete-slot preference respects named windows, buffers and deadline', () => {

@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createDatabase } from '../server/database.mjs'
 import { blocksForDay, carryItems, dayCapacity, routinesForDay } from '../src/planner/model.ts'
+import { dayExceptionLabel } from '../src/planner/exceptionLabels.ts'
 
 process.env.TZ = 'Asia/Shanghai'
 // The whole file runs against a real SQLite database through createDatabase, so
@@ -133,6 +134,20 @@ test('holiday windows are saved snapshots; old records and missing windows stay 
   f.edit(exception('2026-10-07', 'holiday'))
   assert.deepEqual(f.state().dayExceptions['2026-10-07'].routines, [])
   assert.equal(dayCapacity(f.state(), f.tasks(), '2026-10-07', now).totalMin, 0)
+})
+
+test('a free-day exception is displayed as 空闲 and uses exactly the same windows as a holiday', t => {
+  const f = fixture(t)
+  f.seed()
+  f.edit(exception(sunday, 'holiday'))
+  const holiday = f.state()
+  f.edit(exception(sunday, 'free-day'))
+  const freeDay = f.state()
+  assert.equal(freeDay.dayExceptions[sunday].kind, 'free-day')
+  assert.equal(dayExceptionLabel(freeDay, sunday), '空闲')
+  assert.deepEqual(routinesForDay(freeDay, sunday), routinesForDay(holiday, sunday))
+  assert.deepEqual(dayCapacity(freeDay, f.tasks(), sunday, now), dayCapacity(holiday, f.tasks(), sunday, now))
+  assert.deepEqual(carryItems(freeDay, f.tasks(), sunday), carryItems(holiday, f.tasks(), sunday))
 })
 
 test('a Sunday holiday can use Saturday availability when Sunday has none', t => {

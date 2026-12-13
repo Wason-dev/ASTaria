@@ -4,7 +4,7 @@ ASTaria 将事项、日程和对话保存在当前设备。本文说明模型请
 
 ## 版本状态与反馈
 
-当前公开版本为 Beta12.1（`0.1.0-beta.12.1`）。v1.0（`1.0.0`）尚未发布；macOS Developer ID 签名与 Apple 公证、Windows 实机验证和首次 Android/iOS 分发仍在准备中。
+当前正式版本为 ASTaria 1.0.0，支持 macOS、Windows 和 Android。iOS（iPhone 和 iPad）正在处理 TestFlight 测试，正式版将在后续发布。
 
 发现安全问题时，请优先使用仓库的 GitHub 私密漏洞报告入口。若该入口未启用，通过已有私下联系渠道联系维护者。请勿在公开 Issue、日志或截图中附上 API Key、数据库、个人课表或聊天记录。
 
@@ -32,6 +32,6 @@ ASTaria 将事项、日程和对话保存在当前设备。本文说明模型请
 
 请从 ASTaria 官方 GitHub Release 获取公开安装包及随附校验值。校验值用于确认下载内容完整，不代表应用已通过操作系统签名。
 
-- 当前公开 macOS Beta 包使用 ad-hoc 签名且未经 Apple 公证；Windows 包没有 Authenticode 签名。v1.0 尚未发布，正式签名与分发状态会在发布说明中更新。
+- macOS 安装包经过 Developer ID 签名与 Apple 公证。Android APK 使用发行密钥签名。Windows 安装包暂未进行 Authenticode 签名。
 - 应用内更新会核对更新清单签名和下载文件校验值。这些检查不能替代 macOS 公证或 Windows 代码签名。
 - Windows 实机安装、交互与自动升级回退尚未完成验证；iOS TestFlight 或 App Store 分发、Android 正式签名也尚未完成。

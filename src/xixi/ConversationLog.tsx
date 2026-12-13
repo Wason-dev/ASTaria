@@ -430,22 +430,23 @@ function ReceiptTaskEditor({ task, receiptDay, disabled, actions }: { task: Rece
     <MemoReceiptDeadline task={task} receiptDay={receiptDay} disabled={disabled} multiple onSaved={actions.refresh} onEstimate={actions.requestEstimate} />
   </div>
 }
-function ReceiptDetails({ details }: { details?: string[] }) {
+function ReceiptDetails({ details, label = '查看保存明细' }: { details?: string[]; label?: string }) {
   const [open, setOpen] = useState(false), id = useId()
   if (!details?.length) return null
   return <div className="xixi-receipt-more">
-    <button type="button" className="xixi-text-button" aria-expanded={open} aria-controls={id} onClick={() => setOpen(value => !value)}>{open ? '收起保存明细' : '查看保存明细'}</button>
+    <button type="button" className="xixi-text-button" aria-expanded={open} aria-controls={id} onClick={() => setOpen(value => !value)}>{open ? '收起' : `${label} · ${details.length} 项`}</button>
     <div id={id} className="xixi-collection-reveal" data-open={open} inert={!open} aria-hidden={!open}><div><ul className="xixi-receipt-details">{details.map((detail, index) => <li key={index}>{detail}</li>)}</ul></div></div>
   </div>
 }
 const Receipt = memo(function Receipt({ operation, receiptDay, busy, undoing, disabled, actions }: ReceiptProps) {
   const multiple = (operation.createdTasks?.length ?? 0) > 1
+  const dayEvents = operation.receiptKind === 'day-events'
   const title = multiple ? `创建 ${operation.createdTasks!.length} 项事项${operation.scheduledCount ? ` · 已安排 ${operation.scheduledCount} 段时间` : ''}` : operation.summary
   return <>
     <div className="xixi-receipt" data-operation-id={operation.id} data-unread={!operation.readAt}>
       <header><strong>{title}</strong><ReceiptUndo operation={operation} busy={busy} undoing={undoing} actions={actions} /></header>
       {!operation.undoneAt && operation.explanations?.map((reason, index) => <p key={index} className="xixi-receipt-reason">{reason}</p>)}
-      {multiple ? <ReceiptDetails details={operation.details} /> : Boolean(operation.details?.length) && <ul className="xixi-receipt-details">{operation.details!.map((detail, index) => <li key={index}>{detail}</li>)}</ul>}
+      {(multiple || dayEvents) ? <ReceiptDetails details={operation.details} label={dayEvents ? '查看活动' : undefined} /> : Boolean(operation.details?.length) && <ul className="xixi-receipt-details">{operation.details!.map((detail, index) => <li key={index}>{detail}</li>)}</ul>}
       {!operation.undoneAt && !multiple && operation.createdTasks?.map(task => <MemoReceiptDeadline key={task.id} task={task} receiptDay={receiptDay} disabled={disabled} multiple={false} onSaved={actions.refresh} onEstimate={actions.requestEstimate} />)}
     </div>
     {!operation.undoneAt && multiple && operation.createdTasks?.map(task => <ReceiptTaskEditor key={task.id} task={task} receiptDay={receiptDay} disabled={disabled} actions={actions} />)}

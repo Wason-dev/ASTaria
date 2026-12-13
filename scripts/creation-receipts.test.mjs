@@ -86,6 +86,23 @@ test('short titles preserve provisional estimates and do not truncate unrelated 
   assert.equal(publicOperation(arbitrary, db, []).summary, arbitrary.summary)
 })
 
+test('multiple one-day events use a compact folded receipt while preserving every saved time', async t => {
+  const { db } = fixture(t)
+  const events = [
+    { id: 'exam-1', title: '英语写作考试', date: '2026-11-23', start: '08:30', end: '09:45', location: '', items: [] },
+    { id: 'exam-2', title: 'L&L考试', date: '2026-11-24', start: '08:30', end: '09:45', location: '', items: [] },
+    { id: 'exam-3', title: '物理考试', date: '2026-11-24', start: '13:15', end: '14:30', location: '', items: [] },
+  ]
+  const operation = db.applyPlannerOperation({ id: 'save-exams', requestId, summary: `保存 ${events.length} 项单日活动`,
+    expectedRevision: db.getPlanner().revision, actions: events.map(event => ({ type: 'save-day-event', event })) })
+  const receipt = publicOperation(operation, db)
+  assert.equal(receipt.receiptKind, 'day-events')
+  assert.equal(receipt.summary, '保存 3 项单日活动')
+  assert.deepEqual(receipt.details, events.map(event => `${event.title} · ${event.date} ${event.start}–${event.end}`))
+  assert.equal(receipt.undoLabel, undefined, 'the normal undo action remains attached to the compact outer receipt')
+  assert.equal(receipt.undoable, true)
+})
+
 test('execution notices survive conversation reload and backup separately from model content', async t => {
   const { db, service } = fixture(t)
   const content = '已经安排好能放下的部分，剩下那段需要换一个空档。'

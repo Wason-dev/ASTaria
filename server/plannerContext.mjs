@@ -24,7 +24,7 @@ function planRow(item, task) {
       : { schedulingClass: 'task' }) }
 }
 
-function scheduleRows(state, tasks, date) {
+export function timelineForDay(state, tasks, date) {
   const byId = new Map(tasks.map(task => [task.id, task]))
   const rows = [
     ...routinesForDay(state, date).filter(item => item.kind !== 'available').map(({ id, title, kind, start, end, location, sourceDate }) => ({ id, title, kind, start, end, location, ...(sourceDate ? { sourceDate } : {}) })),
@@ -34,6 +34,7 @@ function scheduleRows(state, tasks, date) {
   // location (an off-site activity can occupy a school study window).
   return rows.sort((a, b) => minuteOf(a.start) - minuteOf(b.start) || minuteOf(a.end) - minuteOf(b.end) || a.id.localeCompare(b.id))
 }
+const scheduleRows = timelineForDay
 
 function compactRow(row) {
   const title = clipped(row.title, 70), location = clipped(row.location, 40)

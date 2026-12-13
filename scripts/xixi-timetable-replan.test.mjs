@@ -375,7 +375,7 @@ test('a stale expectedRevision after the planner read preserves the concurrent u
   }, payload => { outcome = receipt(payload); return qaReply('安排已有更新，需要重新读取后再调整。') })
   const result = await qa.run(input)
   assert.ok(concurrent.planner.revision > readRevision)
-  assert.equal(outcome.ok, false); assert.match(outcome.error, /其他窗口更新.*重新读取/u)
+  assert.equal(outcome.ok, false); assert.match(outcome.error, /日程快照已失效.*重新读取/u)
   assert.equal(outcome.replanning, undefined)
   assert.deepEqual(result.operations, [])
   assert.deepEqual(qaSnapshot(f.db), concurrent)

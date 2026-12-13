@@ -21,6 +21,8 @@ const reply = content => ({ choices: [{ message: { role: 'assistant', content } 
 const call = (name, args) => ({ choices: [{ message: { role: 'assistant', content: null,
   tool_calls: [{ id: randomUUID(), type: 'function', function: { name, arguments: JSON.stringify(args) } }] } }] })
 const refs = tasks => tasks.map(task => ({ id: task.id, expectedUpdatedAt: task.updatedAt }))
+const toMinutes = value => { const [hour, minute] = value.split(':').map(Number); return hour * 60 + minute }
+const duration = segment => toMinutes(segment.end) - toMinutes(segment.start)
 const draft = (index, extra = {}) => ({ title: `${index < 5 ? '阅读' : '数学'}练习 ${index + 1}`, collection: 'SAT 作业', due: '2026-10-25', estimateMin: 35, ...extra })
 const group = tasks => taskEntries(tasks).find(entry => entry.kind === 'collection')
 const input = text => ({ requestId: randomUUID(), conversationId: 'main', text, context: { timezone: 'Asia/Shanghai', date: '2026-10-20', page: 'home' } })
@@ -29,7 +31,7 @@ function fixture(t) { const db = createDatabase(':memory:'); t.after(() => db.cl
 test('8+2 model creations form one collection across subjects and preserve independent placement, receipts and undo', async t => {
   const db = fixture(t), drafts = Array.from({ length: 10 }, (_, index) => draft(index))
   const replies = [call('create_tasks', { tasks: drafts.slice(0, 8) }), call('create_tasks', { tasks: drafts.slice(8) }),
-    payload => finishResponse(payload, '十份已记好，按真实安排来。', '十份练习都在10月25日前，按真实空档各排了一段。')]
+    payload => finishResponse(payload, '十份已记好，按真实安排来。', '十份练习都在10月25日前，按真实空档分段安排。')]
   const xixi = createXixi({ db, now: () => NOW, complete: async payload => {
     const next = replies.shift()
     return typeof next === 'function' ? next(payload) : next ?? reply('按回执核对。')
@@ -39,11 +41,19 @@ test('8+2 model creations form one collection across subjects and preserve indep
   assert.equal(result.execution.status, 'verified')
   const tasks = db.listTasks(), plans = db.getPlanner().blocks
   assert.equal(tasks.length, 10)
-  assert.equal(plans.length, 10)
+  const taskIds = new Set(tasks.map(task => task.id))
+  assert.ok(plans.every(plan => taskIds.has(plan.taskId)), 'every saved segment belongs to a real task')
   for (const task of tasks) {
     assert.equal(task.collection, 'SAT 作业')
     assert.equal(task.estimateMin, 35)
-    assert.equal(plans.filter(plan => plan.taskId === task.id).length, 1)
+    const segments = plans.filter(plan => plan.taskId === task.id)
+    assert.ok(segments.length >= 1, 'each task keeps at least one real segment')
+    const dueDate = String(task.due).slice(0, 10)
+    for (const segment of segments) {
+      assert.ok(duration(segment) >= 15, 'each segment lasts at least 15 minutes')
+      assert.ok(segment.date <= dueDate, 'no segment is scheduled after the task due date')
+    }
+    assert.equal(segments.reduce((sum, segment) => sum + duration(segment), 0), 35)
   }
   assert.equal(taskEntries(tasks).length, 1)
   assert.equal(group(tasks).tasks.length, 10)
@@ -54,12 +64,18 @@ test('8+2 model creations form one collection across subjects and preserve indep
   assert.equal(receiptEntries(receipts).length, 1)
   assert.equal(receiptEntries(receipts)[0].tasks.length, 10)
   assert.equal(receiptEntries(receipts)[0].operations.length, 2)
-  assert.equal(receipts.reduce((sum, receipt) => sum + receipt.scheduledCount, 0), 10)
+  assert.equal(receipts.reduce((sum, receipt) => sum + receipt.scheduledCount, 0), plans.length)
   assert.ok(db.listMessages('main').some(message => message.content === '十份已记好，按真实安排来。'), 'natural reply is untouched')
   const second = receipts.find(receipt => receipt.createdTasks.length === 2)
   db.undoOperation(second.id)
-  assert.equal(db.listTasks().length, 8)
-  assert.equal(db.getPlanner().blocks.length, 8)
+  const remainingTasks = db.listTasks(), remainingPlans = db.getPlanner().blocks
+  assert.equal(remainingTasks.length, 8)
+  const remainingIds = new Set(remainingTasks.map(task => task.id))
+  assert.ok(remainingPlans.every(plan => remainingIds.has(plan.taskId)), 'every remaining segment belongs to a remaining task')
+  assert.equal(remainingPlans.reduce((sum, plan) => sum + duration(plan), 0), 280)
+  for (const task of remainingTasks) {
+    assert.equal(remainingPlans.filter(plan => plan.taskId === task.id).reduce((sum, plan) => sum + duration(plan), 0), 35)
+  }
   const current = receiptEntries(publicOperations(db.listOperations(), db))
   assert.equal(current.find(entry => entry.kind === 'collection').tasks.length, 8)
   assert.ok(current.some(entry => entry.kind === 'operation' && entry.operation.undoneAt), 'undone batch remains visible')

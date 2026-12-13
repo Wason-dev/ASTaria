@@ -14,9 +14,9 @@
 
 ASTaria 将事项、课表、日程和专注放在同一个空间里。你可以告诉析熙要做什么、什么时候交，由她结合已有安排找到真实空档，并在回执中说明安排理由。
 
-**v1.0 首次推出 Android 与 iOS，覆盖 Android 手机、iPhone 和 iPad，并继续提供 macOS 与 Windows 桌面版。** 当前源码版本为 **1.0.0**，正式安装包尚未发布；目前公开下载仍为 Beta12.1。
+**ASTaria 1.0.0 现已发布，支持 macOS、Windows，并首次提供 Android 版。** iOS（iPhone 和 iPad）正在处理 TestFlight 测试，正式版将在后续发布。
 
-[发布说明](docs/releases/v1.0.0.md) · [安装说明](INSTALL.md) · [更新记录](CHANGELOG.md) · [功能详情](docs/guides/FEATURES.md) · [当前公开下载：Beta12.1](https://github.com/Wason-dev/ASTaria/releases/tag/v0.1.0-beta.12.1)
+[发布说明](docs/releases/v1.0.0.md) · [安装说明](INSTALL.md) · [更新记录](CHANGELOG.md) · [功能详情](docs/guides/FEATURES.md) · [下载 ASTaria 1.0.0](https://github.com/Wason-dev/ASTaria/releases/tag/v1.0.0)
 
 - **说完就能继续做事。** 析熙可创建事项、记录活动和安排时间；回执展示真实保存结果，支持修改截止日期、预估时长与撤销。
 - **安排有依据。** 结合课程、活动、可用时间与事项之间的关系安排任务。复习可以关联到考试开始之前；相关日期变更后重新检查安排，无法完成时说明约束。
@@ -69,9 +69,9 @@ ASTaria 将事项、课表、日程和专注放在同一个空间里。你可以
 
 ## 安装与更新
 
-v1.0 的安装包尚未公开。当前可从 [Beta12.1 Release](https://github.com/Wason-dev/ASTaria/releases/tag/v0.1.0-beta.12.1) 下载 macOS 13+ Apple Silicon 版和 Windows x64 版；它们不包含本文展示的全部 v1.0 功能。请按[安装说明](INSTALL.md)选择对应文件并核对 SHA-256。
+从 GitHub Releases 选择适合设备的安装包。Mac 使用 Apple Silicon DMG，Windows x64 可选安装程序或便携 ZIP，Android 7.0 及以上可下载 APK。[下载 ASTaria 1.0.0](https://github.com/Wason-dev/ASTaria/releases/tag/v1.0.0) · [安装说明](INSTALL.md)
 
-v1.0 继续提供 Mac 与 Windows 桌面版，并首次提供 Android 与 iOS。Mac 正式分发使用 Developer ID 签名与 Apple 公证，Android 使用 release 签名；iOS 的 TestFlight 外部测试入口将在可用时公布。v1.0 尚未公开发布，移动端公开下载与外部测试暂未开放。
+macOS 版经过 Developer ID 签名和 Apple 公证，Android APK 使用 ASTaria 的发行密钥签名。
 
 Windows 继续提供安装程序与便携 ZIP，EXE 尚未进行 Authenticode 签名。Windows 实机验证尚未完成，安装、交互、升级与回退的兼容性仍有待确认。
 

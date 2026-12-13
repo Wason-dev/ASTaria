@@ -49,9 +49,44 @@ const segmentFloor = totalMin => Math.min(MIN_INITIAL_SEGMENT_MINUTES, totalMin)
 const rangeMinutes = ranges => ranges.reduce((sum, range) => sum + range.end - range.start, 0)
 const longestRange = ranges => ranges.length ? Math.max(...ranges.map(range => range.end - range.start)) : 0
 
-/** Same effective-interval math the selection uses: adjacency buffers, rounding,
- * and the task deadline. Non-positive lengths are kept so the placement logic
- * makes exactly the same accept/reject calls it always did. */
+/** Keep the greatest usable capacity for each segment count. A later whole
+ * window must not displace an earlier feasible split. Keeping several counts
+ * also lets 45 minutes fit three 20-minute windows as 15 + 15 + 15. */
+function earlyPlacement(totalMin, limit, contiguous) {
+  const floor = segmentFloor(totalMin)
+  const maxSegments = contiguous ? Math.min(1, limit) : Math.min(limit, Math.floor(totalMin / floor))
+  const choices = [{ minutes: 0, slots: [] }]
+  const distribute = (slots, minutes) => slots.map((slot, index) => {
+    const duration = Math.min(slot.end - slot.start, minutes - floor * (slots.length - index - 1))
+    minutes -= duration
+    return { ...slot, end: slot.start + duration }
+  })
+  return {
+    consider(slot) {
+      const length = slot.end - slot.start
+      let best
+      for (let count = 0; count < maxSegments; count++) {
+        const previous = choices[count]
+        if (!previous || previous.minutes + length < totalMin) continue
+        const lastMin = Math.max(floor, totalMin - previous.minutes)
+        const selected = [...distribute(previous.slots, totalMin - lastMin), { ...slot, end: slot.start + lastMin }]
+        if (!best || selected.at(-1).end < best.at(-1).end) best = selected
+      }
+      if (best) return best
+      for (let count = maxSegments; count >= 1; count--) {
+        const previous = choices[count - 1]
+        if (!previous) continue
+        const minutes = previous.minutes + length
+        if (!choices[count] || minutes > choices[count].minutes) choices[count] = { minutes, slots: [...previous.slots, slot] }
+      }
+    },
+    partial() {
+      return choices.reduce((best, choice) => choice.minutes > best.minutes ? choice : best).slots
+    },
+  }
+}
+
+/** Apply adjacency buffers, rounding, the task deadline and relationship bounds. */
 function clampedRanges(state, date, ranges, deadline, bufferMin, notBefore = -Infinity) {
   const dayStart = dayStartOf(date)
   return ranges.map(range => ({
@@ -127,11 +162,8 @@ const constraintsFor = (totalMin, date, preferredWindow, contiguous, bufferMin) 
 
 /** Pure placement against the same capacity calculation used by the calendar.
  * No existing block is moved; validation and commit still belong to the store.
- * The result also carries factual `evidence` (one item per processed task) that
- * explains the same decisions with real scanned days and real candidates; the
- * placement algorithm, plans, allocations and legacy unscheduled fields are
- * unchanged. Evidence never invents a day, a window, or a filler duration. */
-export function initialTaskSchedule({ state, allTasks, tasks, now, idForBlock, bufferMin = 10, windowByTask = new Map(), dateByTask = new Map() }) {
+ * Evidence describes only the windows actually inspected and the saved plan. */
+export function initialTaskSchedule({ state, allTasks, tasks, now, idForBlock, bufferMin = 10, windowByTask = new Map(), dateByTask = new Map(), contiguousByTask = new Map() }) {
   const plans = [], allocations = [], unscheduled = [], evidence = []
   const working = { ...state, blocks: [...state.blocks] }
   const today = localDay(now)
@@ -183,14 +215,16 @@ export function initialTaskSchedule({ state, allTasks, tasks, now, idForBlock, b
     const firstDate = exactDate ?? (task.startAt && task.startAt > today ? task.startAt : today)
     const deadline = Math.min(taskDeadline(task), timing.notAfter)
     const lastDate = exactDate ?? (Number.isFinite(deadline) ? localDay(new Date(deadline - 1)) : nextDay(firstDate, 6))
-    // Prefer one continuous slot before splitting. Keep the earlier candidates
-    // so a task with no complete slot can still use meaningful work sessions.
+    // A date limits the day, not the number of sessions. Only an explicit
+    // uninterrupted-work requirement restricts an ordinary task to one slot.
+    const contiguous = contiguousByTask.get(task.id) === true
+    const placement = earlyPlacement(totalMin, 64 - plans.length, contiguous)
     const candidates = []
-    let completeSlot
+    let complete
     const scan = { days: [], scannedCount: 0, maxFreeMin: 0, availableMin: 0, bounded: false }
     // One year is a bounded search horizon for a far-future explicitly dated task.
     let offset = 0
-    for (; offset < 366 && !completeSlot && plans.length < 64; offset++) {
+    for (; offset < 366 && !complete && plans.length < 64; offset++) {
       const date = nextDay(firstDate, offset)
       if (date > lastDate) break
       if (exactDate && (date < today || (task.startAt && date < task.startAt))) continue
@@ -205,26 +239,22 @@ export function initialTaskSchedule({ state, allTasks, tasks, now, idForBlock, b
       scan.scannedCount++
       scan.maxFreeMin = Math.max(scan.maxFreeMin, longestRange(effective))
       scan.availableMin += rangeMinutes(effective)
-      // Negated comparison kept verbatim from the previous algorithm so a
-      // non-finite candidate length is accepted exactly as before; valid inputs
-      // only ever produce finite lengths here.
-      const legal = clamped.filter(range => !(range.end - range.start < segmentFloor(totalMin)))
-      // A requested day must still hold the whole task; count only those complete
-      // slots as its candidates, even though split candidates were also computed.
-      const candidateCount = exactDate
+      const legal = effective.filter(range => range.end - range.start >= segmentFloor(totalMin))
+      const candidateCount = contiguous
         ? effective.filter(range => range.end - range.start >= totalMin).length
         : legal.length
       if (scan.days.length < MAX_EVIDENCE_DAYS) scan.days.push(dayFacts(working, allTasks, date, effective, candidateCount))
       for (const range of legal) {
         const slot = { date, start: range.start, end: range.end }
         candidates.push(slot)
-        if (range.end - range.start >= totalMin) { completeSlot = slot; break }
+        complete = placement.consider(slot)
+        if (complete) break
       }
     }
-    if (!completeSlot && (offset >= 366 || plans.length >= 64)) scan.bounded = true
-    // A requested day still requires a complete slot. An explicit short task
-    // is also kept whole; it is not permission to make a tiny tail on long work.
-    const selected = completeSlot ? [completeSlot] : exactDate ? [] : candidates
+    if (!complete && (offset >= 366 || plans.length >= 64)) scan.bounded = true
+    // A requested date is atomic: if its legal segments cannot fit all work,
+    // leave the calendar unchanged and report the actual shortfall.
+    const selected = complete ?? (exactDate || contiguous ? [] : placement.partial())
     const planStart = plans.length
     for (const slot of selected) {
       if (remainingMin <= 0 || plans.length >= 64) break
@@ -236,7 +266,8 @@ export function initialTaskSchedule({ state, allTasks, tasks, now, idForBlock, b
       const block = { id: idForBlock(task.id, plans.length), taskId: task.id, date: slot.date,
         start: timeOf(slot.start), end: timeOf(slot.start + duration), locked: false }
       plans.push(block); working.blocks.push(block); remainingMin -= duration
-      slot.allocated = true
+      const candidate = candidates.find(candidate => candidate.date === slot.date && candidate.start === slot.start)
+      if (candidate) candidate.allocated = true
     }
     allocations.push({ taskId: task.id, title: task.title, ...(exactDate ? { date: exactDate } : {}), totalMin, scheduledMin: totalMin - remainingMin, estimated })
     const chosen = plans.slice(planStart).map(block => ({ date: block.date, start: block.start, end: block.end,
@@ -246,20 +277,20 @@ export function initialTaskSchedule({ state, allTasks, tasks, now, idForBlock, b
       const deadlinePassed = deadline <= now.getTime()
       const scheduledMin = totalMin - remainingMin
       const cause = deadlinePassed || requestedDatePassed ? 'deadline_passed'
-        : exactDate ? (scan.availableMin < totalMin ? 'insufficient_capacity' : 'no_contiguous_slot')
+        : contiguous ? (scan.availableMin < totalMin ? 'insufficient_capacity' : 'no_contiguous_slot')
           : (scan.availableMin - scheduledMin < remainingMin ? 'insufficient_capacity' : 'segment_limit')
       const alternatives = exactDate ? [] : candidates.filter(candidate => !candidate.allocated).slice(0, MAX_ALTERNATIVES)
         .map(candidate => ({ date: candidate.date, start: timeOf(candidate.start), end: timeOf(candidate.end), minutes: candidate.end - candidate.start }))
       unscheduled.push({ taskId: task.id, title: task.title, ...(exactDate ? { date: exactDate } : {}), remainingMin,
         reason: exactDate
-          ? `${exactDate}${windowByTask.has(task.id) ? ` 的「${windowByTask.get(task.id)}」` : ' 当天'}没有可用的完整 ${totalMin} 分钟空档；未拆分或挪到其他日期，现有安排保持不变`
-          : `${deadline <= now.getTime() ? '截止时间已过，未安排过去的时段' : `截止前${windowByTask.has(task.id) ? `的「${windowByTask.get(task.id)}」` : ''}没有足够的可用连续空档${totalMin > MIN_INITIAL_SEGMENT_MINUTES ? `（拆分时每段至少 ${MIN_INITIAL_SEGMENT_MINUTES} 分钟）` : ''}，现有安排保持不变`}；还剩 ${remainingMin} 分钟未安排`,
+          ? `${exactDate}${windowByTask.has(task.id) ? ` 的「${windowByTask.get(task.id)}」` : ' 当天'}${contiguous ? `没有可用的完整 ${totalMin} 分钟空档` : `没有足够的可用空档安排 ${totalMin} 分钟（每段至少 ${segmentFloor(totalMin)} 分钟）`}；未挪到其他日期，现有安排保持不变`
+          : `${deadlinePassed ? '截止时间已过，未安排过去的时段' : `截止前${windowByTask.has(task.id) ? `的「${windowByTask.get(task.id)}」` : ''}${contiguous ? `没有可用的完整 ${totalMin} 分钟空档` : `没有足够的可用空档${totalMin > MIN_INITIAL_SEGMENT_MINUTES ? `（拆分时每段至少 ${MIN_INITIAL_SEGMENT_MINUTES} 分钟）` : ''}`}，现有安排保持不变`}；还剩 ${remainingMin} 分钟未安排`,
         cause, maxFreeMin: scan.maxFreeMin, availableMin: scan.availableMin, alternatives })
     }
     evidence.push({ taskId: task.id, title: task.title, due: task.due ?? null, relations: timing.facts, totalMin,
       scheduledMin: totalMin - remainingMin, remainingMin,
-      constraints: constraintsFor(totalMin, exactDate ?? null, windowByTask.get(task.id), Boolean(exactDate), bufferMin),
-      selectionPolicy: exactDate ? 'same_day_contiguous' : 'first_complete_then_split',
+      constraints: constraintsFor(totalMin, exactDate ?? null, windowByTask.get(task.id), contiguous, bufferMin),
+      selectionPolicy: contiguous ? 'first_contiguous' : 'earliest_completion',
       chosen, evaluatedDays: scan.days, truncated: scan.bounded || scan.scannedCount > MAX_EVIDENCE_DAYS })
   }
   return { plans, allocations, unscheduled, evidence }

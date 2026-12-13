@@ -6,7 +6,7 @@ import { personalityLevel, personalityPrompt } from './personality.mjs'
 import { explicitTaskSlot, namedTaskSlots } from './scheduleIntent.mjs'
 import { availabilityWindows, nextSchedule } from './plannerContext.mjs'
 import { readCurrentTime, directTimeRequest, clockMessage } from './current-time.mjs'
-import { dayCapacity, carryItems, blocksForDay, routinesForDay, minuteOf } from '../src/planner/model.ts'
+import { dayCapacity, carryItems, blocksForDay, routinesForDay, minuteOf, timeOf } from '../src/planner/model.ts'
 import { localDay } from '../src/home/agenda.ts'
 import { createCompanion } from './companion.mjs'
 import { createFreeTime } from './freeTime.mjs'
@@ -60,7 +60,7 @@ const taskProperties = {
   due: str('DDL，YYYY-MM-DD 或带明确时区的ISO时间；未知省略，创建后用户可在回执按钮补日期/时刻'),
   startAt: str('计划日期意向，仅YYYY-MM-DD；精确时段用read_planner→plan_tasks'),
   relations: { type: 'array', maxItems: 8, description: '明确的事项先后关系：复习在考试前、材料在会议前、后续工作在前置事项后。引用真实ID，不把同科目自动关联；保存后跟随目标改期。', items: { ...objectSchema({ relation: { type: 'string', enum: ['before', 'after'] }, kind: { type: 'string', enum: ['event', 'task'] }, id: str('已读取的真实活动/课时/任务ID'), date: str('活动日期YYYY-MM-DD；event必填') }), required: ['relation', 'kind', 'id'] } },
-  estimateMin: { type: 'integer', minimum: 1, maximum: 1440, description: '预估分钟数；未知省略，由自动排期先预留30分钟，用户可在回执快捷修改' },
+  estimateMin: { type: 'integer', minimum: 1, maximum: 1440, description: '预计所需分钟数。用户给了时长就照用；未给但标题、题目数、步骤、材料或交付物能看出工作量时，析熙应按实际工作量估算并按5分钟取整，不要一律用30分钟。只有信息不足以判断工作量时才省略，由自动排期临时按30分钟预留，用户可调整' },
   importance: { type: 'integer', enum: [1, 2, 3] },
   energy: { type: 'string', enum: ['deep', 'light'] },
   area: { type: ['string', 'null'], description: '分类ID，使用当前环境areas字典中的id；未确定分类用null' },
@@ -73,7 +73,11 @@ const patchProperties = { ...taskProperties,
   estimateMin: { ...taskProperties.estimateMin, type: ['integer', 'null'] },
   occurrenceDate: { type: 'string', description: '明确改某次重复任务日期，YYYY-MM-DD；已有日程会沿用原计划ID和开始时刻同步改期，冲突则整次修改不保存' },
 }
-const creationProperties = { ...taskProperties, scheduleWindow: str('指定已知可用窗口名称，例如宿舍；省略自动选空档'),
+const creationProperties = { ...taskProperties,
+  steps: { type: 'array', minItems: 1, maxItems: 30, items: { ...objectSchema({ title: str('可勾选的具体任务步骤，最多160字'), detail: str('完成标准、题号、材料或提交物，最多600字') }), required: ['title'] },
+    description: '新建作业、复习、项目或含多个动作的可执行事项时，若用户提供了题目/要求/材料/交付物，必须在同一次create_tasks调用中按原顺序拆成可勾选步骤；不要先创建再要求用户重复说明，也不要编造未提供的题目或必做内容。步骤与事项在同一撤销操作中保存。信息不足时可省略步骤' },
+  scheduleWindow: str('指定已知可用窗口名称，例如宿舍；省略自动选空档'),
+  scheduleContiguous: { type: 'boolean', description: '仅用户明确要求连续做完、不拆段时设true；默认普通作业可跨空课分段，每段至少15分钟，优先更早完成' },
   scheduleMode: { type: 'string', enum: ['auto', 'record-only'], description: '每项创建意图：auto安排执行待办，record-only仅记事项与日期，不占日历时间' },
   scheduleDate: str('必须在哪一天做，YYYY-MM-DD；今晚/明晚等明确当天要求用此字段，不当作DDL。当天放不下则保留事项并返回未排，不挪到次日'),
   repeat: { ...objectSchema({ from: str('起始YYYY-MM-DD'), to: str('截至YYYY-MM-DD'),
@@ -137,13 +141,17 @@ export const XIXI_TOOLS = [
   tool('restore_day_timetable', '取消单日调课，先read_planner读目标日', {
     date: str('YYYY-MM-DD'), expectedRevision: { type: 'integer', minimum: 0 }, evidence: plannerEvidence,
   }, ['date', 'expectedRevision', 'evidence']),
-  tool('set_calendar_exception', '设置连续假期、整日停课、单日调课或恢复原课表。先read_planner读取每个目标日期；假期移除课程，优先采用已配置休息日的可安排窗口，若没有则保留目标日已有空档；停课清空课表。二者都不需要来源星期，也不会删除任务或单日活动', {
+  tool('save_day_excursion', '处理秋游、校外实践等整日/大半个上课日外出，且用户明确说当天不上课或白天无空时使用。先read_planner读当天，再一次原子保存：移除当天课程但保留该星期已知的可安排窗口与休息段，记录外出活动，并返回被移除课程、活动结束后的剩余可安排时段与既有计划冲突。若用户只提一场会议、社团课、拍摄或其他短活动，必须只用save_day_events，绝不改课表。若用户明确说全天无空/整天不安排，使用set_calendar_exception kind=cancelled；假期用holiday。不得先把长途外出当作普通活动叠加一整天课程再补救。', {
+    expectedRevision: { type: 'integer', minimum: 0 }, evidence: plannerEvidence,
+    event: { ...objectSchema({ title: str('外出活动名称'), date: str('YYYY-MM-DD'), start: str('用户明确的开始时间HH:mm；省略时采用当天第一节常规课程开始时间'), end: str('用户明确的返校/结束时间HH:mm'), location: str('已知地点，可留空'), items: { type: 'array', maxItems: 100, items: str('明确携带物品') } }), required: ['title', 'date', 'end'] },
+  }, ['expectedRevision', 'evidence', 'event']),
+  tool('set_calendar_exception', '设置连续假期、单日空闲、整日停课、全天外出、单日调课或恢复原课表。先read_planner读取每个目标日期；holiday和free-day都移除课程并采用相同的休息日可安排窗口，用户说“空闲”时用free-day以显示“空闲”；全天外出移除课程但保留当天原有可安排窗口和休息段；明确全天无空才用cancelled（同时清空课程与窗口）。不删除任务或单日活动', {
     date: str('开始日期 YYYY-MM-DD'), endDate: str('结束日期 YYYY-MM-DD，省略表示单日'),
-    kind: { type: 'string', enum: ['holiday', 'cancelled', 'rescheduled', 'restored'] },
+    kind: { type: 'string', enum: ['holiday', 'free-day', 'cancelled', 'off-campus', 'rescheduled', 'restored'] },
     sourceWeekday: weekdaySchema,
     expectedRevision: { type: 'integer', minimum: 0 }, evidence: plannerEvidence,
   }, ['date', 'kind', 'expectedRevision', 'evidence']),
-  tool('save_day_events', '保存单日固定活动、会议或临时课程，支持任意明确钟点，不要求落在可用窗口内。先read_planner；保留周模板与任务，真实重叠返回conflicts。修改传已有id，多项一次保存', {
+  tool('save_day_events', '保存短时单日固定活动、会议、社团或临时课程，支持任意明确钟点，不要求落在可用窗口内。先read_planner；独立保存，不改课表或可安排窗口，返回活动后的剩余时段和真实冲突。修改传已有id，多项一次保存。覆盖大半个上课日的秋游/校外实践用save_day_excursion。', {
     expectedRevision: { type: 'integer', minimum: 0 }, evidence: plannerEvidence,
     events: { type: 'array', minItems: 1, maxItems: 8, items: { ...objectSchema({
       id: str('已有单日活动ID，新增省略'), title: str('活动名称；只说有课可记为课程，无需猜具体科目'),
@@ -154,7 +162,7 @@ export const XIXI_TOOLS = [
   tool('remove_day_event', '移除已读取的单日活动，保留周模板和其他任务', {
     id: str('单日活动ID'), expectedRevision: { type: 'integer', minimum: 0 }, evidence: plannerEvidence,
   }, ['id', 'expectedRevision', 'evidence']),
-  tool('plan_tasks', '在已读取的可用窗口保存1–8段日历时段；普通任务优先占更早空档，可占未开始、未锁定的余时时段，代码会自动顺延余时并返回真实变化。余时行带schedulingClass=free-time、priorityScope=within-free-time和freeTimePriority；该优先级只比较余时目标彼此，不压过普通任务。顺延时新增与原id移动同批提交，保留锁定与DDL。明确选择直接保存后再回复', {
+  tool('plan_tasks', '在已读取的可用窗口保存1–8段日历时段；同一普通任务可跨空课分段，每段至少15分钟、总时长不变，不能只因单节放不下就跳过更早空档。明确连续要求、重复实例和余时单次安排保持整段。普通任务优先占更早空档，可占未开始、未锁定的余时时段，代码会自动顺延余时并返回真实变化。余时行带schedulingClass=free-time、priorityScope=within-free-time和freeTimePriority；该优先级只比较余时目标彼此，不压过普通任务。顺延时新增与原id移动同批提交，保留锁定与DDL。明确选择直接保存后再回复', {
     expectedRevision: { type: 'integer', minimum: 0 },
     plans: { type: 'array', minItems: 1, maxItems: 8, items: { ...objectSchema({
       id: str('现有未锁定计划ID，新增时省略'), taskId: str('任务ID'), date: str('日期 YYYY-MM-DD'), start: str('开始 HH:mm'), end: str('结束 HH:mm'),
@@ -490,7 +498,7 @@ function safeToolError(error) {
 function chatActivityForTool(name) {
   if (name === 'read_planner') return { stage: 'reading', title: '正在核对课程与空档', detail: '读取日程' }
   if (name === 'read_weekly_timetable') return { stage: 'reading', title: '正在核对每周课表', detail: '读取课表' }
-  if (name === 'set_calendar_exception') return { stage: 'saving', title: '正在保存日期安排', detail: '日期例外' }
+  if (name === 'set_calendar_exception' || name === 'save_day_excursion') return { stage: 'saving', title: '正在核对当天课表与剩余时间', detail: '保存外出安排' }
   if (name === 'set_day_timetable' || name === 'edit_weekly_timetable') return { stage: 'planning', title: '正在核对课表变更', detail: '调整课表' }
   if (name === 'plan_tasks' || name === 'remove_plan') return { stage: 'planning', title: '正在核对任务时段', detail: '安排日程' }
   if (name === 'save_day_events' || name === 'remove_day_event') return { stage: 'saving', title: '正在保存单日活动', detail: '日程记录' }
@@ -588,6 +596,19 @@ export function createXixi({ db, complete, webSearch, persona, working, now = ()
     return { ...capacity, available: capacity.available.slice(0, limit), free: capacity.free.slice(0, limit),
       remaining: capacity.remaining.slice(0, limit), conflicts: capacity.conflicts.slice(0, 16),
       ...(truncated ? { rangeCounts: Object.fromEntries(['available', 'free', 'remaining', 'conflicts'].map(key => [key, capacity[key].length])) } : {}), truncated }
+  }
+  const minuteLabel = value => value >= 60 ? `${Math.floor(value / 60)}小时${value % 60 ? ` ${value % 60}分钟` : ''}` : `${value}分钟`
+  function calendarImpact(state, tasks, date, at, removedClasses = []) {
+    const routines = routinesForDay(state, date)
+    const capacity = dayCapacity(state, tasks, date, at)
+    const remaining = date === localDay(at) ? capacity.remaining : capacity.free
+    return {
+      date, removedClasses,
+      retainedWindows: routines.filter(row => row.kind === 'available').map(({ title, start, end }) => ({ title, start, end })),
+      remainingWindows: remaining.map(range => ({ start: timeOf(range.start), end: timeOf(range.end) })),
+      remainingMin: date === localDay(at) ? capacity.remainingMin : capacity.freeMin,
+      conflicts: capacity.conflicts,
+    }
   }
   function boundedPlannerOverview(view, units) {
     // Keep normal days complete. Only overflowing overview pages yield rows;
@@ -764,7 +785,48 @@ export function createXixi({ db, complete, webSearch, persona, working, now = ()
         for (const result of results) if (result.type === 'planner_read' && result.revision === revision) for (const item of result.days ?? []) readDates.add(item.date)
       } catch { /* A failed or incomplete read is not scheduling evidence. */ }
     }
-    if (!readDates.size || dates.some(date => !readDates.has(date))) throw new ValidationError('先用 read_planner 读取这些日期的最新安排，再继续操作', 409)
+    if (!readDates.size || dates.some(date => !readDates.has(date))) {
+      const missing = dates.filter(date => !readDates.has(date))
+      throw new ValidationError(`这次操作缺少日期快照：${missing.join('、') || '目标日期'}；请核对当天的最新日程，先用 read_planner 读取这些日期后再提交`, 409)
+    }
+  }
+  function plannerWritesSince(revision, currentRevision, requestId) {
+    return db.listOperations()
+      .filter(operation => Number.isInteger(operation.plannerAfterRevision) &&
+        operation.plannerAfterRevision > revision && operation.plannerAfterRevision <= currentRevision)
+      .sort((a, b) => a.plannerAfterRevision - b.plannerAfterRevision)
+      .map(operation => {
+        const dates = new Set(), causes = []
+        const addRange = (start, end = start) => {
+          if (typeof start !== 'string' || typeof end !== 'string' || !/^\d{4}-\d{2}-\d{2}$/u.test(start) || !/^\d{4}-\d{2}-\d{2}$/u.test(end)) return
+          const cursor = new Date(`${start}T12:00:00`)
+          while (localDay(cursor) <= end && dates.size < 32) { dates.add(localDay(cursor)); cursor.setDate(cursor.getDate() + 1) }
+        }
+        for (const action of operation.requestedActions ?? []) {
+          if (action.date) addRange(action.date, action.endDate ?? action.date)
+          for (const date of action.syncDates ?? []) addRange(date)
+          if (action.type === 'save-day-event' && action.event) {
+            addRange(action.event.date)
+            causes.push(`保存了「${action.event.title}」活动`)
+          } else if (action.type === 'delete-day-event') {
+            const event = operation.plannerBefore?.dayEvents?.find(item => item.id === action.id)
+            if (event) { addRange(event.date); causes.push(`移除了「${event.title}」活动`) }
+          } else if (action.type === 'set-day-exception') causes.push(`更改了${action.kind === 'off-campus' ? '全天外出' : action.kind === 'holiday' ? '假期' : action.kind === 'free-day' ? '空闲日' : action.kind === 'cancelled' ? '停课' : '日历例外'}`)
+        }
+        for (const change of operation.planChanges ?? []) {
+          const before = change.before, after = change.after
+          const block = after ?? before
+          if (!block?.date) continue
+          addRange(block.date)
+          const title = db.getTask(block.taskId)?.title
+          const named = title ? `「${title}」` : '任务'
+          if (before && !after) causes.push(`移除了${named}在 ${block.date} ${block.start}–${block.end} 的安排`)
+          else if (!before && after) causes.push(`新增了${named}在 ${block.date} ${block.start}–${block.end} 的安排`)
+          else causes.push(`调整了${named}在 ${block.date} 的安排`)
+        }
+        return { requestId: operation.requestId, summary: operation.summary, dates: [...dates].sort(),
+          causes: [...new Set(causes)].length ? [...new Set(causes)] : [operation.summary] }
+      })
   }
   function eventConflicts(state, events) {
     const tasks = db.listTasks(), byId = new Map(tasks.map(task => [task.id, task]))
@@ -779,8 +841,20 @@ export function createXixi({ db, complete, webSearch, persona, working, now = ()
   function applyPlannerTool(name, args, input, id, parentOperationId) {
     const state = db.getPlanner()
     let actions, summary, replanning, freeTimeReflow, evidenceSourceIds = []
-    if (state.revision !== args.expectedRevision) throw new ValidationError('安排已在其他窗口更新，请先重新读取', 409)
-    if (['plan_tasks', 'remove_plan', 'save_day_events', 'remove_day_event', 'set_day_timetable', 'restore_day_timetable', 'set_calendar_exception', 'edit_weekly_timetable'].includes(name) && !timezoneMatches(input.context.timezone)) {
+    if (state.revision !== args.expectedRevision) {
+      const writes = plannerWritesSince(args.expectedRevision, state.revision, input.requestId)
+      const affectedDates = [...new Set(writes.flatMap(write => write.dates))].sort()
+      const causes = writes.slice(0, 3).map(write => {
+        const timing = write.requestId === input.requestId ? '本轮先' : '读取后'
+        const dates = write.dates.length ? `（影响 ${write.dates.join('、')}）` : ''
+        return `${timing}${write.causes.join('；')}${dates}`
+      })
+      const missingCause = writes.length ? '' : '日程在读取后发生了变化，但现有操作记录没有提供可定位的原因'
+      const causeText = causes.length ? causes.join('；') : missingCause
+      const dateText = affectedDates.length ? `受影响日期：${affectedDates.join('、')}。请重新读取这些日期` : '请重新读取本次提交涉及的目标日期'
+      throw new ValidationError(`日程快照已失效：你读取的是版本 ${args.expectedRevision}，当前是版本 ${state.revision}。${causeText ? `导致变化的操作：${causeText}。` : ''}${dateText}，按最新安排重新核对后再提交，避免覆盖已有变更。`, 409)
+    }
+    if (['plan_tasks', 'remove_plan', 'save_day_events', 'remove_day_event', 'save_day_excursion', 'set_day_timetable', 'restore_day_timetable', 'set_calendar_exception', 'edit_weekly_timetable'].includes(name) && !timezoneMatches(input.context.timezone)) {
       throw new ValidationError(`日程使用本机时区 ${plannerTimezone()}，与当前页面时区不同；统一时区后我再安排`, 409)
     }
     if (name === 'save_day_events' || name === 'remove_day_event') {
@@ -808,6 +882,31 @@ export function createXixi({ db, complete, webSearch, persona, working, now = ()
         actions = [{ type: 'delete-day-event', id: event.id }]
         summary = `移除单日活动：${event.title} ${event.date} ${event.start}–${event.end}`
       }
+    } else if (name === 'save_day_excursion') {
+      const eventInput = args.event
+      knownKeys(eventInput, ['title', 'date', 'start', 'end', 'location', 'items'])
+      const eventDate = day(eventInput.date), eventEnd = clockTime(eventInput.end)
+      if (eventDate < localDay(clock())) throw new ValidationError('外出日期已经过去，请核对日期', 409)
+      requirePlannerRead(input, args.expectedRevision, [eventDate])
+      const beforeRows = routinesForDay(state, eventDate)
+      const classes = beforeRows.filter(row => row.kind === 'class' && !row.sourceDate)
+      const start = eventInput.start === undefined
+        ? classes.length ? classes.reduce((min, row) => row.start < min ? row.start : min, classes[0].start) : '00:00'
+        : clockTime(eventInput.start)
+      if (start >= eventEnd) throw new ValidationError('外出结束时间必须晚于开始时间', 400)
+      const event = { id: stableId(id, 'excursion'), title: inputText(eventInput.title, '外出名称', 160), date: eventDate,
+        start, end: eventEnd, location: eventInput.location ?? '', items: eventInput.items ?? [] }
+      actions = [{ type: 'set-day-exception', date: eventDate, endDate: eventDate, kind: 'off-campus' }, { type: 'save-day-event', event }]
+      evidenceSourceIds = plannerEvidenceSources(input, args.evidence)
+      summary = `${eventDate} 全天外出，移除 ${classes.length} 节常规课程并保留可安排时间；外出 ${start}–${eventEnd}`
+      db.assertTurnWritable(input.requestId, evidenceSourceIds)
+      const operation = db.applyPlannerOperation({ id, requestId: input.requestId, summary, actions, expectedRevision: args.expectedRevision }, { scenario: true })
+      const updated = db.getPlanner(), savedEvent = updated.dayEvents.find(row => row.id === event.id)
+      const actualImpact = calendarImpact(updated, db.listTasks(), eventDate, clock(), classes.map(row => ({ title: row.title, start: row.start, end: row.end })))
+      return { ok: true, revision: updated.revision, operation: operationForContext(operation), evidenceSourceIds,
+        savedEvents: [savedEvent], removedClasses: classes.map(row => ({ title: row.title, start: row.start, end: row.end })),
+        conflicts: eventConflicts(updated, [event]), calendarImpact: actualImpact,
+        notice: `已保存外出并移除当天常规课程；保留 ${actualImpact.remainingWindows.map(row => `${row.start}–${row.end}`).join('、') || '没有剩余可安排时段'}，共 ${minuteLabel(actualImpact.remainingMin)}。单日活动与课表例外已在同一操作中保存。` }
     } else if (name === 'set_calendar_exception') {
       const date = day(args.date), endDate = day(args.endDate ?? date)
       if (date < localDay(clock()) || endDate < date) throw new ValidationError('请核对例外的起止日期', 409)
@@ -824,7 +923,7 @@ export function createXixi({ db, complete, webSearch, persona, working, now = ()
       actions = [{ type: 'set-day-exception', date, endDate, kind: args.kind,
         ...(args.sourceWeekday === undefined ? {} : { sourceWeekday: args.sourceWeekday }) }]
       summary = `${date}${date === endDate ? '' : ` 至 ${endDate}`} ${{
-        holiday: '假期，常规课程已移除', cancelled: '停课，常规课表已清空',
+        holiday: '假期，常规课程已移除', 'free-day': '空闲，常规课程已移除', cancelled: '停课，常规课表已清空',
         rescheduled: '临时调课', restored: '已恢复原每周课表',
       }[args.kind] ?? '日历例外'}`
     } else if (name === 'set_day_timetable' || name === 'restore_day_timetable') {
@@ -1309,7 +1408,7 @@ export function createXixi({ db, complete, webSearch, persona, working, now = ()
   function operationId(input, name, args) {
     // Model tool-call IDs change after network retries; semantic arguments give a stable write key.
     const clean = { ...args }
-    if (['save_day_events', 'remove_day_event'].includes(name)) delete clean.evidence
+    if (['save_day_events', 'remove_day_event', 'save_day_excursion'].includes(name)) delete clean.evidence
     if (name === 'save_day_events' && Array.isArray(clean.events)) clean.events = clean.events
       .map(event => event.id ? event : { ...event, location: event.location ?? '', items: event.items ?? [] })
       .sort((a, b) => JSON.stringify(canonical(a)).localeCompare(JSON.stringify(canonical(b))))
@@ -1336,7 +1435,7 @@ export function createXixi({ db, complete, webSearch, persona, working, now = ()
     for (const key of definition.parameters.required) if (args[key] === undefined) throw new ValidationError(`缺少工具参数 ${key}`)
     const name = definition.name
     if (name === 'read_attachment') return readAttachment(db, input.conversationId, args)
-    if (preferences().assistant?.autonomy === 'propose' && ['create_tasks', 'update_task', 'set_task_collection', 'save_task_steps', 'plan_tasks', 'remove_plan', 'save_day_events', 'remove_day_event', 'save_task_preparation', 'set_day_timetable', 'restore_day_timetable', 'set_calendar_exception', 'edit_weekly_timetable', 'save_free_time_goal', 'schedule_free_time', 'complete_free_time_session'].includes(name)) {
+    if (preferences().assistant?.autonomy === 'propose' && ['create_tasks', 'update_task', 'set_task_collection', 'save_task_steps', 'plan_tasks', 'remove_plan', 'save_day_events', 'remove_day_event', 'save_day_excursion', 'save_task_preparation', 'set_day_timetable', 'restore_day_timetable', 'set_calendar_exception', 'edit_weekly_timetable', 'save_free_time_goal', 'schedule_free_time', 'complete_free_time_session'].includes(name)) {
       throw new ValidationError('当前设为先提议：请给出建议或推演草案，用户可手动应用方案，或在设置中开启自动执行', 409)
     }
     if (name === 'read_current_time') return currentTime(input.context.timezone)
@@ -1524,7 +1623,7 @@ export function createXixi({ db, complete, webSearch, persona, working, now = ()
           ? creationReceipt : { changed: false, required: false, savedPlans: [], notice: '沿用已记录事项和当前日历状态，不重复创建或安排。' }), recordedTaskIds } } : {}),
         ...(automatic && !automatic.undoneAt ? { operations: [operationForContext(automatic)] } : {}) }
     }
-    if (['plan_tasks', 'remove_plan', 'save_day_events', 'remove_day_event', 'save_task_preparation', 'set_day_timetable', 'restore_day_timetable', 'set_calendar_exception', 'edit_weekly_timetable'].includes(name)) return applyPlannerTool(name, args, input, id)
+    if (['plan_tasks', 'remove_plan', 'save_day_events', 'remove_day_event', 'save_day_excursion', 'save_task_preparation', 'set_day_timetable', 'restore_day_timetable', 'set_calendar_exception', 'edit_weekly_timetable'].includes(name)) return applyPlannerTool(name, args, input, id)
     const at = timestamp()
     let changes, summary, creationDrafts
     if (name === 'create_tasks') {
@@ -1533,7 +1632,8 @@ export function createXixi({ db, complete, webSearch, persona, working, now = ()
       creationDrafts = expandRecurringTaskDrafts(args.tasks, { today: localDay(clock()), seriesIdFor: index => stableId(id, 'series', index) })
       changes = creationDrafts.map((draft, index) => {
         requireDateIntent(draft)
-        const { scheduleWindow, scheduleDate, schedule, scheduleMode, ...fields } = draft
+        const { scheduleWindow, scheduleDate, schedule, scheduleMode, scheduleContiguous, steps, ...fields } = draft
+        if (scheduleContiguous !== undefined && typeof scheduleContiguous !== 'boolean') throw new ValidationError('连续安排要求应为布尔值')
         if (scheduleMode !== undefined && !['auto', 'record-only'].includes(scheduleMode)) throw new ValidationError('事项安排方式应为auto或record-only')
         if (recordOnlyDraft(draft, input) && [scheduleWindow, scheduleDate, schedule, fields.startAt, fields.occurrence].some(value => value !== undefined)) {
           throw new ValidationError('这项事项只记录日期，不应附带日历时段或安排窗口')
@@ -1560,6 +1660,10 @@ export function createXixi({ db, complete, webSearch, persona, working, now = ()
           fields.startAt = schedule.date
         }
         const value = taskInput({ ...fields, source: 'ai', inbox: false })
+        if (steps !== undefined) {
+          if (fields.kind === 'reminder') throw new ValidationError('日期提醒不能附带任务步骤')
+          value.subSteps = prepareTaskSteps({}, steps, stepIndex => stableId(id, 'initial-step', index, stepIndex))
+        }
         const after = { ...value, id: stableId(id, index), createdAt: at, updatedAt: at, deletedAt: null }
         if (after.status === 'done') after.doneAt = at
         return { table: 'tasks', id: after.id, before: null, after }
@@ -1665,7 +1769,8 @@ export function createXixi({ db, complete, webSearch, persona, working, now = ()
       : options => initialTaskScheduleWithFreeTime(options, freeTime.priorityContext())
     const scheduled = scheduleInitial({ state, allTasks: db.listTasks(), tasks: schedulable, now: clock(),
       idForBlock: (taskId, index) => stableId(id, 'initial-block', taskId, index), bufferMin: preferences().scheduling?.bufferMin ?? 10, windowByTask,
-      dateByTask: new Map(schedulable.flatMap(task => draftsByTask.get(task.id).scheduleDate ? [[task.id, draftsByTask.get(task.id).scheduleDate]] : [])) })
+      dateByTask: new Map(schedulable.flatMap(task => draftsByTask.get(task.id).scheduleDate ? [[task.id, draftsByTask.get(task.id).scheduleDate]] : [])),
+      contiguousByTask: new Map(schedulable.map(task => [task.id, draftsByTask.get(task.id).scheduleContiguous === true])) })
     const initialEstimates = scheduled.allocations.filter(item => item.estimated && item.scheduledMin > 0)
     const automatic = scheduled.plans.length ? db.applyPlannerOperation({ id: stableId(id, 'initial-schedule'), requestId: input.requestId, parentOperationId: id,
       summary: `自动安排 ${scheduled.plans.length} 段任务时间：${scheduled.plans.map(block => `${block.date} ${block.start}–${block.end}`).join('、')}${initialEstimates.length ? `；${initialEstimates.length} 项未估时事项先按${DEFAULT_INITIAL_MINUTES}分钟预留（可调整）` : ''}`,
@@ -1674,12 +1779,13 @@ export function createXixi({ db, complete, webSearch, persona, working, now = ()
       scheduling: { changed: Boolean(automatic), required: false, recordedTaskIds, savedPlans: scheduled.plans,
         freeTimeChanges: scheduled.freeTimeChanges, freeTimeShortfalls: scheduled.freeTimeShortfalls,
         priorityPolicy: 'ordinary_tasks_before_flexible_free_time',
+        placementPolicy: 'earliest_completion_with_meaningful_segments',
         ...recurringScheduling(created, scheduled.plans),
         allocations: scheduled.allocations, unscheduled: scheduled.unscheduled, evidence: scheduled.evidence,
         ...(scheduled.unscheduled.length ? { nextAction: { kind: 'resolve_unscheduled',
           savedTaskIds: schedulable.map(task => task.id),
           instruction: '事项已经保存，不重复创建。按unscheduled说明真实缺口；已有授权备选就执行，否则立即ask_user问一个必要取舍并等待。默认预留不是用户确认的时长，不按题数臆测时长，不反复推演同一组无解安排。' } } : {}),
-        notice: 'savedPlans 是已实际写入的日历时段，不要重复安排。estimated=true 表示先按30分钟预留，回复须说明可修改；有 unscheduled 时明确说明未安排部分，需要用户取舍就直接ask_user，不得声称全部排好。' } }
+        notice: 'savedPlans 是已实际写入的日历时段，不要重复安排。同一普通事项可跨空课分段，按evidence.chosen说明真实安排，不把多段空档说成不能使用；连续要求与重复实例仍保持整段。estimated=true 表示先按30分钟预留，回复须说明可修改；有 unscheduled 时明确说明未安排部分，需要用户取舍就直接ask_user，不得声称全部排好。' } }
   }
 
   async function run(input, onEvent, signal) {

@@ -1,6 +1,6 @@
 # ASTaria 1.0.0 安装说明
 
-本文说明 ASTaria 1.0.0 的安装要求与操作。当前公开版本仍为 Beta12.1，其已发布信息见文末“历史公开版本”。Beta12.1 之后的版本变化见 [v1.0 发布说明](docs/releases/v1.0.0.md)。
+从 GitHub Releases 下载对应平台的安装包，并与随包提供的 SHA-256 核对。[下载 ASTaria 1.0.0](https://github.com/Wason-dev/ASTaria/releases/tag/v1.0.0)
 
 ## 平台与安装包
 
@@ -8,8 +8,8 @@
 | --- | --- | --- |
 | macOS 13+ Apple Silicon（arm64） | DMG，拖入「应用程序」 | 已完成 Developer ID 签名与 Apple 公证 |
 | Windows x64 | `setup.exe`（当前用户安装）或 portable ZIP | 未做 Authenticode 代码签名；未完成实机验证 |
-| Android 手机 | 发布渠道待公布 | 随 1.0.0 首次发布，当前无公开安装包 |
-| iOS（iPhone、iPad） | TestFlight / App Store 渠道待公布 | 随 1.0.0 首次发布，当前无 IPA 或 TestFlight 邀请 |
+| Android 7.0 及以上 | 下载并打开 APK，按系统提示安装 | ASTaria 发行签名 |
+| iOS（iPhone、iPad） | TestFlight 测试正在处理中 | 正式版将在后续发布 |
 
 ## macOS 13+ · Apple Silicon
 
@@ -75,7 +75,7 @@ API Key 是开放平台调用凭证，不是登录密码或聊天会员；API �
 
 ## 历史公开版本 Beta12.1
 
-Beta12.1（`0.1.0-beta.12.1`）仍是当前最新公开版本，可从 [Beta12.1 Release](https://github.com/Wason-dev/ASTaria/releases/tag/v0.1.0-beta.12.1) 下载并核对随包 SHA-256：
+Beta12.1 是此前的桌面预发布版本。[历史发布页](https://github.com/Wason-dev/ASTaria/releases/tag/v0.1.0-beta.12.1)
 
 - macOS 13+ Apple Silicon：`ASTaria-0.1.0-beta.12.1-mac-arm64-adhoc.dmg`，ad-hoc 签名、未经 Apple 公证。
 - Windows x64：`ASTaria-0.1.0-beta.12.1-win-x64-setup.exe` 与 `ASTaria-0.1.0-beta.12.1-win-x64-portable.zip`，未代码签名；Windows 实机安装、体验与升级回退未完成验证。

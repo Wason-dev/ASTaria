@@ -15,7 +15,7 @@ export type Routine = {
 export type DayEvent = { id: string; title: string; date: string; start: string; end: string; location: string; items: string[] }
 /** A weekday snapshot; manual template saves refresh future dates, assistant edits require explicit synchronization. */
 export type DayTemplateOverride = { date: string; sourceWeekday: number; routines: Routine[] }
-export type DayException = { date: string; kind: 'holiday' | 'cancelled' | 'rescheduled' | 'restored'; sourceWeekday?: number; routines?: Routine[] }
+export type DayException = { date: string; kind: 'holiday' | 'free-day' | 'cancelled' | 'off-campus' | 'rescheduled' | 'restored'; sourceWeekday?: number; routines?: Routine[] }
 export type WeekdayRoutineReplacement = {
   routineId: string; title: string; kind: RoutineKind; location?: string; items?: string[]
 }

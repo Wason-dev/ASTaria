@@ -113,6 +113,14 @@ export function holidayRoutinesForDay(state: PlannerState, date: string): Routin
   return []
 }
 
+/** A full-day absence removes lessons but keeps the actual weekday's known
+ * availability windows and breaks: the time after the outing still exists. */
+export function offCampusRoutinesForDay(state: PlannerState, date: string): Routine[] {
+  const source = state.dayOverrides?.[date]?.routines ?? state.routines.filter(routine => routineOccursOn(routine, date))
+  return source.filter(routine => routine.kind !== 'class')
+    .map(routine => ({ ...routine, weekdays: [...routine.weekdays], items: [...routine.items] }))
+}
+
 /** Weekdays follow Date.getDay(): Sunday is 0. Explicit routines stay within a day. */
 export function routinesForDay(state: PlannerState, date: string): Routine[] {
   const bounds = dayBounds(date)
@@ -121,7 +129,8 @@ export function routinesForDay(state: PlannerState, date: string): Routine[] {
   const exception = state.dayExceptions?.[date]
   const result: Routine[] = []
   const source = exception ? exception.kind === 'rescheduled' ? exception.routines ?? []
-    : exception.kind === 'holiday' ? exception.routines ?? holidayRoutinesForDay(state, date)
+    : ['holiday', 'free-day'].includes(exception.kind) ? exception.routines ?? holidayRoutinesForDay(state, date)
+      : exception.kind === 'off-campus' ? exception.routines ?? offCampusRoutinesForDay(state, date)
       : exception.kind === 'restored' ? state.routines : [] : override?.routines ?? state.routines
   const needsWeekday = exception ? exception.kind === 'restored' : !override
   for (const routine of source) {

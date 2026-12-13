@@ -1,7 +1,7 @@
 import type { DayException, PlannerState } from './types'
 
 export const exceptionLabels: Record<DayException['kind'], string> = {
-  holiday: '假期', cancelled: '临时停课', rescheduled: '临时调课', restored: '已恢复原安排',
+  holiday: '假期', 'free-day': '空闲', cancelled: '临时停课', 'off-campus': '全天外出 · 保留空档', rescheduled: '临时调课', restored: '已恢复原安排',
 }
 
 const weekdays = ['日', '一', '二', '三', '四', '五', '六']

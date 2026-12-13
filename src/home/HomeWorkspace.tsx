@@ -1,5 +1,5 @@
 import type { FreeTimeGoal, Wish } from '../xixi/companionTypes'
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, FormEvent } from 'react'
 import type { Task, TaskStatus } from '../domain/task'
 import type { SceneCamera } from '../spatial/scene'
@@ -12,6 +12,8 @@ import '../ui/keyboard-navigation.css'
 import { useSpatialTasks } from '../spatial/useSpatialTasks'
 import { GlassRenderingContext, GlassSamplingContext, GlassSurface, MeasuredGlassSurface } from './GlassSurface'
 import type { GlassGeometryHandle } from './GlassSurface'
+import { FloatingGlassSurface } from '../ui/FloatingGlassSurface'
+import { glassOverlayExit } from '../ui/glassOverlayExit'
 import { HomeStatus } from './HomeStatus'
 import { HomeAgenda } from './HomeAgenda'
 import { HomeDeadlinePicker } from './HomeDeadlinePicker'
@@ -660,23 +662,27 @@ function TaskDialog({ task, saving, onClose, onStatus }: {
   const dialog = useRef<HTMLDialogElement>(null)
   const [error, setError] = useState('')
   const [closing, setClosing] = useState(false)
-  const closeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const closingRef = useRef(false)
+  const { value: preferences } = usePreferences()
+  const latestClose = useRef(onClose)
+  latestClose.current = onClose
   useEffect(() => {
     const element = dialog.current!
     element.showModal()
-    return () => { clearTimeout(closeTimer.current); element.close() }
+    return () => { element.close() }
   }, [])
+  useLayoutEffect(() => {
+    if (closing && dialog.current) return glassOverlayExit(dialog.current, () => latestClose.current())
+  }, [closing])
   const requestClose = () => {
     if (saving || closingRef.current) return
     closingRef.current = true
     if (matchMedia('(prefers-reduced-motion: reduce)').matches) { onClose(); return }
     setClosing(true)
-    closeTimer.current = setTimeout(onClose, 180)
   }
-  return <GlassSamplingContext.Provider value={!closing}><dialog ref={dialog} className="home-task-dialog" data-closing={closing} aria-labelledby="home-task-heading" onCancel={event => { event.preventDefault(); requestClose() }} onKeyDown={event => event.stopPropagation()}>
-    <MeasuredGlassSurface radius={19} />
-    <div className="home-task-content">
+  return <GlassRenderingContext.Provider value={preferences.render.glass}><GlassSamplingContext.Provider value><dialog ref={dialog} className="home-task-dialog home-task-detail-glass" data-theme={preferences.theme} data-layered-exit="true" data-reduced-motion={preferences.effect.motion === 'reduced'} data-closing={closing} aria-labelledby="home-task-heading" onCancel={event => { event.preventDefault(); requestClose() }} onKeyDown={event => event.stopPropagation()}>
+    <FloatingGlassSurface radius={19} material={{ transmission: HOME_GLASS.pillTransmission, blur: preferences.glass === 'soft' ? 6 : HOME_GLASS.blur, rim: HOME_GLASS.rim, shadow: HOME_GLASS.shadow, reflection: HOME_GLASS.reflection }} />
+    <div className="home-task-content" inert={closing}>
     <header><h2 id="home-task-heading">任务详情</h2><button className="home-task-close" type="button" onClick={requestClose} disabled={saving || closing} aria-label="关闭任务详情"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 4.5 7 7m0-7-7 7" /></svg></button></header>
     {task ? <>
       <p className="home-task-title">{task.title}</p>
@@ -690,5 +696,5 @@ function TaskDialog({ task, saving, onClose, onStatus }: {
     </> : <p>这条事项已不在本地记录中</p>}
     {error && <p className="home-form-error" role="alert">{error}</p>}
     </div>
-  </dialog></GlassSamplingContext.Provider>
+  </dialog></GlassSamplingContext.Provider></GlassRenderingContext.Provider>
 }

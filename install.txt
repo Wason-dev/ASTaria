@@ -8,8 +8,8 @@ ASTaria 1.0.0 安装说明
 
 - macOS 13+ Apple Silicon（arm64）：DMG，拖入「应用程序」；已完成 Developer ID 签名与 Apple 公证。
 - Windows x64：setup.exe（当前用户安装）或 portable ZIP；未做 Authenticode 代码签名，未完成实机验证。
-- Android 手机：发布渠道待公布；随 1.0.0 首次发布，当前无公开安装包。
-- iOS（iPhone、iPad）：TestFlight / App Store 渠道待公布；随 1.0.0 首次发布，当前无 IPA 或 TestFlight 邀请。
+- Android 7.0 及以上：从官方发布页下载 APK，打开后按系统提示安装。
+- iOS（iPhone 和 iPad）正在处理 TestFlight 测试，正式版将在后续发布。
 
 macOS 13+ · Apple Silicon
 =========================

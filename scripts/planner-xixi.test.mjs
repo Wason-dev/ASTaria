@@ -339,6 +339,40 @@ test('removing an unlocked plan keeps the task and can be undone', async t => {
   assert.equal(f.db.getPlanner().blocks[0].id, 'old')
 })
 
+test('a write earlier in the same turn explains stale planner dates and can recover from a fresh read', async t => {
+  const f = fixture(t), previous = createTask(f.db, { title: '数学复习' }), target = createTask(f.db, { title: '物理挪到前面' })
+  const evening = f.db.getPlanner().routines.find(routine => routine.id === 'default-evening-study')
+  update(f.db, { type: 'save-routine', routine: { ...evening, start: '17:00' } })
+  update(f.db, { type: 'save-block', block: { id: 'math-review-evening', taskId: previous.id, date: DATE, start: '18:10', end: '18:40', locked: false } })
+  let staleRevision
+  f.responses.push(read(), request => {
+    staleRevision = receipt(request).revision
+    return tool('remove_plan', { id: 'math-review-evening', expectedRevision: staleRevision })
+  }, request => {
+    assert.equal(receipt(request).ok, true)
+    return tool('plan_tasks', { expectedRevision: staleRevision, plans: [{ taskId: target.id, date: DATE, start: '17:30', end: '18:00' }] })
+  }, request => {
+    const stale = receipt(request).error
+    assert.match(stale, /快照已失效/u)
+    assert.match(stale, /移除了「数学复习」.*2026-09-18 18:10–18:40/u)
+    assert.match(stale, new RegExp(`受影响日期：${DATE}`))
+    return read()
+  }, request => {
+    const fresh = receipt(request)
+    assert.equal(fresh.revision, f.db.getPlanner().revision)
+    assert.equal(fresh.days[0].date, DATE)
+    assert.ok(!fresh.days[0].blocks.items.some(block => block.id === 'math-review-evening'))
+    return tool('plan_tasks', { expectedRevision: fresh.revision, plans: [{ taskId: target.id, date: DATE, start: '17:30', end: '18:00' }] })
+  }, request => {
+    assert.equal(receipt(request).ok, true)
+    return reply('已先移除18:10数学复习，再按最新安排将物理调整至17:30。')
+  })
+  const result = await f.xixi.chat(input('移除18:10数学复习，把物理挪到17:30'))
+  assert.equal(result.status, 'completed')
+  assert.ok(f.db.getPlanner().blocks.some(block => block.taskId === target.id && block.start === '17:30'))
+  assert.ok(!f.db.getPlanner().blocks.some(block => block.id === 'math-review-evening'))
+})
+
 test('failed final reply acknowledges committed plans locally without a retryable mutation', async t => {
   const f = fixture(t), task = createTask(f.db)
   f.responses.push(read(), request => tool('plan_tasks', { expectedRevision: receipt(request).revision, plans: [plan(task)] }), new Error('offline'))

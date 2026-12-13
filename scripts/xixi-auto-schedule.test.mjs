@@ -15,6 +15,37 @@ const input = text => ({ requestId: randomUUID(), conversationId: 'main', text,
   context: { timezone: 'Asia/Shanghai', page: 'timetable', date: DATE } })
 const toolResult = request => JSON.parse(request.messages.findLast(message => message.role === 'tool').content)
 
+test('create_tasks saves an afternoon split with truthful receipts and one creation undo', async t => {
+  for (const contiguous of [false, true]) {
+    const db = createDatabase(':memory:'); t.after(() => db.close())
+    const state = db.getPlanner()
+    for (const routine of state.routines) db.updatePlanner({ type: 'delete-routine', id: routine.id }, db.getPlanner().revision)
+    for (const [index, [start, end]] of [['14:15', '14:55'], ['15:00', '15:40'], ['15:45', '16:25'], ['19:00', '21:00']].entries()) {
+      db.updatePlanner({ type: 'save-routine', routine: { id: `period-${index}`, title: `可用时段${index}`, kind: 'available',
+        weekdays: [5], start, end, location: '', items: [], enabled: true } }, db.getPlanner().revision)
+    }
+    const requests = []
+    const xixi = createXixi({ db, now: () => new Date(`${DATE}T13:00:00+08:00`), complete: async request => {
+      requests.push(request)
+      if (requests.length === 1) return call('create_tasks', { tasks: [{ title: '数学作业', estimateMin: 60,
+        due: DATE, scheduleDate: DATE, scheduleContiguous: contiguous }] })
+      return finishResponse(request, '已保存今天的安排')
+    } })
+    const result = await xixi.chat(input(contiguous ? '今天连续做完数学作业，预计60分钟' : '今天安排数学作业，预计60分钟'))
+    const blocks = db.getPlanner().blocks
+    assert.deepEqual(blocks.map(({ start, end }) => ({ start, end })), contiguous
+      ? [{ start: '19:00', end: '20:00' }] : [{ start: '14:15', end: '14:55' }, { start: '15:00', end: '15:20' }])
+    const receipt = toolResult(requests[1]).scheduling
+    assert.deepEqual(receipt.savedPlans, blocks)
+    assert.deepEqual(receipt.unscheduled, [])
+    assert.equal(receipt.allocations[0].scheduledMin, 60)
+    assert.equal(receipt.evidence[0].constraints.contiguous, contiguous)
+    db.undoOperation(result.operations.find(operation => operation.kind !== 'planner').id)
+    assert.equal(db.getPlanner().blocks.length, 0)
+    assert.equal(db.listTasks().length, 0)
+  }
+})
+
 test('creating a dated task saves a real calendar block in the first call without another model scheduling step', async t => {
   const db = createDatabase(':memory:'); t.after(() => db.close())
   const requests = []
